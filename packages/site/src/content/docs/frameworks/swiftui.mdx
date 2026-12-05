@@ -33,6 +33,10 @@ Create the controller with an asynchronous writer. Apply edits to the document, 
 
 The `SpreadsheetCommand` cases cover cell edits, row and column insertion or deletion, view settings and replacement by a workbook. The `view` dictionary uses the hosted spreadsheet schema for widths, sort order, filters, conditional formatting and decorators. The `calculation` dictionary carries reference policy, calculation limits and disputed source cells. Supply selection ranges in the separate `presence` argument. Remote images require an explicit resolver in the host page. Standalone sheets use local resources.
 
+When a command changes row or column order, build the new layout, call `try next.rebaseFormulaReferences(from: previous)`, and persist the resulting snapshot. The method looks up the original targets of A1 operands by row and column ID. For example, inserting a row before A1 moves `$A$1` to `$A$2`, while the string literal `"A1"` keeps its text. A deleted target becomes `#REF!`. The package runs its bundled reference parser through the system JavaScriptCore framework, so a writer can perform the operation while its table is off screen.
+
+Set `SpreadsheetConfiguration.editOnTap` to control single-tap editing. Updating the configuration applies the setting to the current table. A stationary long press on a row number opens its context menu. Long presses inside the editor keep the system text menu.
+
 ## Finish or recover a cell edit
 
 - `flush()` waits for submitted commands and returns the open draft, including its original value. A pending failed command causes it to throw. Use this barrier before leaving the document when persistence is required.

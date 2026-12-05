@@ -59,6 +59,11 @@ import WitSpreadsheet
             next.columns.remove(at:at)
             for i in next.rows.indices { next.rows[i].cells.remove(at:at) }
         }
+        switch command {
+        case .insertRow, .deleteRow, .insertColumn, .deleteColumn:
+            try next.rebaseFormulaReferences(from:snapshot)
+        default: break
+        }
         UserDefaults.standard.set(try JSONEncoder().encode(next), forKey:"document")
         snapshot = next
         writes += 1
@@ -70,6 +75,7 @@ struct ExampleScreen: View {
     @StateObject private var doc = Document()
     @State private var expanded = false
     @State private var dark = false
+    @State private var editOnTap = true
     @State private var exported: SpreadsheetWorkbookDocument?
     @State private var saveFile = false
     @State private var openFile = false
@@ -83,7 +89,7 @@ struct ExampleScreen: View {
             if !expanded { Text("Unit price and calculated total").foregroundStyle(.secondary) }
             SpreadsheetView(snapshot: doc.snapshot, controller: doc.controller, editable: true,
                 presence:[.init(clientId:"buyer",name:"Buyer",color:"#476aac",rowId:"other",columnId:"total")],
-                configuration:.init(appearance:dark ? .dark : .light,locale:.en,defaultColumnWidth:136))
+                configuration:.init(appearance:dark ? .dark : .light,locale:.en,defaultColumnWidth:136,editOnTap:editOnTap))
                 .frame(minHeight: 140, maxHeight: expanded ? .infinity : 192)
             HStack {
                 Button("Edit price") { Task { try? await doc.controller.editCell(.init(rowId:"part",columnId:"price"), value:"") } }
@@ -96,6 +102,7 @@ struct ExampleScreen: View {
                 Button(dark ? "Light" : "Dark") { dark.toggle() }
             }
             Text(doc.status).accessibilityIdentifier("status")
+            Toggle("Tap to edit",isOn:$editOnTap)
             Text("Writes " + String(doc.writes)).accessibilityIdentifier("writes")
             Spacer(minLength: 0)
         }

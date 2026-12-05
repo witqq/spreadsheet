@@ -62,6 +62,7 @@ function mount(token: string, slot: HTMLElement, state: State) {
       switch(action) {
         case 'update': {
           const previous=state; state=args.state;
+          if(state.configuration.editOnTap!==previous.configuration.editOnTap)sheet.setEditOnTap(state.configuration.editOnTap);
           if(state.editable!==previous.editable)sheet.setEditable(state.editable);
           if(JSON.stringify(previous.snapshot)!==JSON.stringify(state.snapshot))sheet.applySnapshot(state.snapshot);
           const s=style(state.configuration);

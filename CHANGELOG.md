@@ -14,11 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Swift Package Manager product `WitSpreadsheet` for iOS 16+, with a standalone SwiftUI view, embedded WebKit slots, offline XLSX import/export and a pure SwiftUI example.
 - Hosted spreadsheets with stable cell addresses, application-owned persistence, recoverable drafts, remote selections and the official `@witqq/spreadsheet-react/hosted` entry.
 - Public workbook calculation, reference spans and typed formula errors with configurable work, range and dependency limits.
+- Stable-ID formula rebasing for JavaScript and Swift writers, including structural edits performed outside the UI.
 
 ### Changed
 
 - Bundle SheetJS and its license for offline XLSX. Preserve cell source strings, formula coordinates and column widths when exchanging workbooks.
 - Render numeric formula results using number formatting, fit header titles around active indicators, and retain editor focus while resizing the hosted grid.
+- Preserve conditional formatting after row and column reordering, update tap-to-edit preferences on mounted tables, and open the row context menu with a long press on iPhone.
 - Verify Swift resource bytes, ESM and CommonJS packages, and NodeNext declarations during coordinated release checks.
 
 ## [0.6.0] — 2026-09-04

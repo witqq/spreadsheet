@@ -101,6 +101,7 @@ export class EventTranslator {
   private lastTapTime = 0;
   private lastTapX = 0;
   private lastTapY = 0;
+  private nativeContextMenuShown = false;
 
   private static readonly TAP_THRESHOLD = 10;
   private static readonly TAP_MAX_DURATION = 300;
@@ -448,6 +449,7 @@ export class EventTranslator {
   };
 
   private handleContextMenu = (e: MouseEvent): void => {
+    this.nativeContextMenuShown = true;
     const gridEvent = this.translateMouseEvent(e);
     e.preventDefault();
     this.eventBus.emit('gridContextMenu', gridEvent);
@@ -456,7 +458,11 @@ export class EventTranslator {
   // --- Touch event handlers ---
 
   private handleTouchStart = (e: TouchEvent): void => {
-    if (e.touches.length !== 1) return;
+    this.nativeContextMenuShown = false;
+    if (e.touches.length !== 1) {
+      this.isTouchScrolling = true;
+      return;
+    }
     const touch = e.touches[0];
     this.touchStartX = touch.clientX;
     this.touchStartY = touch.clientY;
@@ -478,7 +484,11 @@ export class EventTranslator {
     if (this.isTouchScrolling) return;
 
     const elapsed = Date.now() - this.touchStartTime;
-    if (elapsed > EventTranslator.TAP_MAX_DURATION) return;
+    const longPress = elapsed >= 550;
+    if (elapsed > EventTranslator.TAP_MAX_DURATION) {
+      const editing = e.target instanceof Element && e.target.closest('input, textarea, [contenteditable=true]');
+      if (!longPress || this.nativeContextMenuShown || editing) return;
+    }
 
     const rect = this.scrollContainer.getBoundingClientRect();
     const offsetX = this.touchStartX - rect.left;
@@ -492,10 +502,10 @@ export class EventTranslator {
       Math.abs(this.touchStartY - this.lastTapY) < EventTranslator.DOUBLE_TAP_DISTANCE;
 
     // Create synthetic MouseEvent for downstream compatibility
-    const syntheticEvent = new MouseEvent(isDoubleTap ? 'dblclick' : 'mousedown', {
+    const syntheticEvent = new MouseEvent(longPress ? 'contextmenu' : isDoubleTap ? 'dblclick' : 'mousedown', {
       clientX: this.touchStartX,
       clientY: this.touchStartY,
-      button: 0,
+      button: longPress ? 2 : 0,
       bubbles: true,
       cancelable: true,
     });
@@ -510,7 +520,10 @@ export class EventTranslator {
       ctrlKey: false,
     };
 
-    if (isDoubleTap) {
+    if (longPress) {
+      this.lastTapTime = 0;
+      this.eventBus.emit('gridContextMenu', gridEvent);
+    } else if (isDoubleTap) {
       if (gridEvent.region === 'cell' && gridEvent.row >= 0 && gridEvent.col >= 0) {
         this.emitCellDoubleClick(gridEvent);
       }

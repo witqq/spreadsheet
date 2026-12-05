@@ -10,6 +10,7 @@ import { FormulaError, FormulaErrorType } from '../../formula/src/types';
 import { parseFormulaNumber } from '../../formula/src/tokenizer';
 import { ProgressiveLoaderPlugin } from '../../progressive-loader/src/index';
 import { RemoteCursorLayer } from '../collaboration/cursor-layer';
+import { indices } from './formula-rebase';
 import type {
   HostedSpreadsheetOptions,
   SpreadsheetAddress,
@@ -19,15 +20,6 @@ import type {
   SpreadsheetSnapshot,
   SpreadsheetViewSettings,
 } from './types';
-
-function indices(items: readonly { id: string }[]): Map<string, number> {
-  const result = new Map<string, number>();
-  items.forEach(({ id }, index) => {
-    if (!id || result.has(id)) throw new Error('Rows and columns require unique, nonempty IDs');
-    result.set(id, index);
-  });
-  return result;
-}
 
 function sourceText(value: CellValue): string {
   return value instanceof Date ? value.toISOString() : String(value ?? '');
@@ -178,6 +170,10 @@ export class HostedSpreadsheet {
     this.snapshot.columns.forEach((column, i) => { if (!saved.has(column.id)) updates.set(i,width); });
     this.grid.applyColumnWidths(updates);
     if (this.draftAddress) this.grid.getInlineEditor()?.relocate(this.location(this.draftAddress));
+  }
+
+  setEditOnTap(enabled: boolean): void {
+    this.options.editOnTap = enabled;
   }
 
   /** Discard a failed or unsent operation. A delivery already in flight must settle first. */
@@ -646,7 +642,10 @@ export class HostedSpreadsheet {
         endCol === undefined
       )
         continue;
-      format.addRule({ ...rule, range: { startRow, endRow, startCol, endCol } });
+      format.addRule({ ...rule, range: {
+        startRow: Math.min(startRow,endRow), endRow: Math.max(startRow,endRow),
+        startCol: Math.min(startCol,endCol), endCol: Math.max(startCol,endCol),
+      } });
     }
     for (const { rowId, columnId, expanded, link, imageUrl, ...metadata } of this.view.decorators ??
       []) {

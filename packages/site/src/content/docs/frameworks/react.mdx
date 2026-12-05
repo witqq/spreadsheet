@@ -30,6 +30,8 @@ Give each document a separate React key. `onPending(command, id)` captures a com
 
 Use the draft lifecycle callbacks to retain unfinished text by row and column ID. Returning false from `beforeCommit` keeps the active editor open when its original value conflicts with the latest document. A change to edit rights or document shape can detach the draft. The host can keep the detached text for recovery. `onReady(engine)` supplies the current underlying engine again after a structural rebuild.
 
+For touch input, the hosted component accepts a live `editOnTap` prop. A single tap selects a cell when this is false and opens its editor when true. Updating the prop preserves the mounted controller.
+
 ### Local row data
 
 ```tsx

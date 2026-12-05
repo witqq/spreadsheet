@@ -104,7 +104,7 @@ export class DependencyGraph {
     }
 
     // Remove old dependencies
-    this.removeDependencies(cell);
+    this.removeDependencies(cell,budget);
 
     // Set new dependencies
     this.edgeCount = nextCount;
@@ -124,9 +124,10 @@ export class DependencyGraph {
   }
 
   /** Remove all dependencies for a cell (e.g., when formula is deleted). */
-  removeDependencies(cell: string): void {
+  removeDependencies(cell: string, budget?: FormulaBudget): void {
     const oldDeps = this.dependsOn.get(cell);
     if (oldDeps) {
+      budget?.spend(oldDeps.size);
       this.edgeCount -= oldDeps.size;
       for (const dep of oldDeps) {
         const set = this.dependedBy.get(dep);
@@ -145,15 +146,22 @@ export class DependencyGraph {
    * Get all cells that need recalculation when the given cells change,
    * in correct topological order (dependencies first).
    */
-  getRecalcOrder(changedCells: string[], includeChanged = false): string[] {
+  getRecalcOrder(changedCells: Iterable<string>, includeChanged = false, budget = new FormulaBudget()): string[] {
     // Collect all affected cells (transitive dependents)
-    const affected = new Set<string>(includeChanged ? changedCells : []);
-    const queue = [...changedCells];
+    const affected = new Set<string>();
+    const queue: string[] = [];
+    for (const cell of changedCells) {
+      budget.spend();
+      queue.push(cell);
+      if (includeChanged) affected.add(cell);
+    }
 
     while (queue.length > 0) {
+      budget.spend();
       const cell = queue.pop()!;
       const dependents = this.dependedBy.get(cell);
       if (dependents) {
+        budget.spend(dependents.size);
         for (const dep of dependents) {
           if (!affected.has(dep)) {
             affected.add(dep);
@@ -168,6 +176,7 @@ export class DependencyGraph {
     // Topological sort using Kahn's algorithm
     // Build in-degree count for affected cells only
     const inDegree = new Map<string, number>();
+    budget.spend(affected.size * 3);
     for (const cell of affected) {
       inDegree.set(cell, 0);
     }
@@ -175,6 +184,7 @@ export class DependencyGraph {
     for (const cell of affected) {
       const deps = this.dependsOn.get(cell);
       if (deps) {
+        budget.spend(deps.size);
         for (const dep of deps) {
           if (affected.has(dep)) {
             inDegree.set(cell, (inDegree.get(cell) ?? 0) + 1);
@@ -191,11 +201,13 @@ export class DependencyGraph {
 
     const order: string[] = [];
     while (ready.length > 0) {
+      budget.spend();
       const cell = ready.pop()!;
       order.push(cell);
 
       const dependents = this.dependedBy.get(cell);
       if (dependents) {
+        budget.spend(dependents.size);
         for (const dep of dependents) {
           if (affected.has(dep)) {
             const newDegree = (inDegree.get(dep) ?? 0) - 1;
@@ -245,6 +257,7 @@ export class DependencyGraph {
     const seen = new Set<string>();
     const pending = Array.from(deps);
     while (pending.length) {
+      budget.spend();
       const current = pending.pop()!;
       if (current === cell) return true;
       if (seen.has(current)) continue;

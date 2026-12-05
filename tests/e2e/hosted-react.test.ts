@@ -2,6 +2,8 @@ import { test, expect } from '@playwright/test';
 import { build } from 'vite';
 import { resolve } from 'node:path';
 
+test.use({hasTouch:true});
+
 test('the official React hosted entry keeps the editor and sends the current callback once', async ({page}) => {
   const result = await build({configFile:false,logLevel:'silent',define:{'process.env.NODE_ENV':'"production"'},
     build:{write:false,lib:{entry:resolve('tests/e2e/fixtures/hosted-react.tsx'),formats:['iife'],name:'Consumer'},
@@ -14,6 +16,8 @@ test('the official React hosted entry keeps the editor and sends the current cal
   await page.addScriptTag({content:bundle.code});
   const grid=page.getByRole('grid');
   await expect(grid).toHaveCount(1);
+  await grid.tap({position:{x:85,y:47}});
+  await expect(page.locator('textarea')).toHaveCount(0);
   await grid.dblclick({position:{x:85,y:47}});
   const editor=page.locator('textarea');
   await editor.fill('42');
@@ -28,6 +32,8 @@ test('the official React hosted entry keeps the editor and sends the current cal
   await expect(page.locator('output')).toContainText('"revision":2');
   const event=JSON.parse(await page.locator('output').innerText());
   expect(event.edits).toEqual([{rowId:'one',columnId:'quantity',value:'42'}]);
+  await grid.tap({position:{x:85,y:47}});
+  await expect(editor).toHaveValue('42');
   await page.getByText('Close',{exact:true}).click();
   await expect(grid).toHaveCount(0);
 });

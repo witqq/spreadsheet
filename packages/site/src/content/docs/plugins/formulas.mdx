@@ -189,6 +189,12 @@ const refs = formulaReferences('=IF(A1=0,"B2",$C$3)'); // A1 and $C$3
 
 Each reference includes its original UTF-16 start and exclusive end offsets, source spelling, zero-based row and column, and absolute flags. Use these spans when replacing references after moving cells. Quoted cell-like text stays intact.
 
+For hosted snapshots, `rebaseFormulaReferences(previous, proposed)` returns edits with zero-based `row`, `column` and updated formula `value`. Apply these to the proposed layout before saving it. The helper moves references to surviving IDs, preserves absolute markers, and returns a reference error for a removed target. Newly entered formulas already use the proposed layout.
+
 The arithmetic policy accepts numeric zero, returns a value error for an empty or textual operand in arithmetic, and preserves text for string functions and comparisons. A decimal comma is recognized outside function calls. A resolver can return a `FormulaError` to propagate an unavailable source. Workbook results carry the error code and message. A quoted error code is ordinary text.
+
+The numeric arguments of `ABS` and `ROUND`, and the numeric character counts of `LEFT` and `RIGHT`, follow the same policy. For example, `ABS(A1)+5` returns 5 if A1 contains zero and a value error if A1 is empty.
+
+The work budget includes visiting existing dependency edges and scheduling recalculation. If scheduling stops before the affected set is known, the workbook returns `#NUM!` for its formula cells with the message `Formula work limit exceeded`. Producing those error records takes one pass over the formulas. An update with sufficient budget can recalculate the workbook.
 
 A `FormulaBudget` bounds source length, expression depth, total work, cell reads and result text. Passing it to several one-shot evaluations shares their allowance. Workbook recalculation creates a budget per pass. The independent `maxDependencyDepth` limit counts cell references along the evaluated path, including the final source cell. A limit failure produces `#NUM!`. Use `bounds` to reject out-of-sheet references with `#REF!`.

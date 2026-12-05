@@ -57,6 +57,8 @@ export {
 } from '../progressive-loader/src/index';
 export type { ProgressiveLoaderConfig } from '../progressive-loader/src/index';
 export { HostedSpreadsheet } from './hosted/hosted-spreadsheet';
+export { rebaseFormulaReferences } from './hosted/formula-rebase';
+export type { FormulaRebaseEdit } from './hosted/formula-rebase';
 export type {
   HostedSpreadsheetOptions, SpreadsheetAddress, SpreadsheetColumn, SpreadsheetCommand, SpreadsheetDraft,
   SpreadsheetPresence, SpreadsheetRow, SpreadsheetSelection, SpreadsheetSnapshot, SpreadsheetViewSettings,

@@ -56,7 +56,8 @@ export class FormulaComputeEngine {
   readonly graph = new DependencyGraph();
   private cellValues = new Map<string, unknown>();
   private dependencyDepth = new Map<string, number>();
-  private hasCircularFormula = false;
+  private requiresRegistration = false;
+  private requiresFullCalculation = false;
   private formulas = new Map<string, { source: string; ast: ASTNode }>();
 
   constructor(
@@ -77,15 +78,16 @@ export class FormulaComputeEngine {
 
   private register(key: string, source: string, context: FormulaEvaluationOptions & { budget: FormulaBudget }): void {
     let ast: ASTNode;
-    this.graph.removeDependencies(key);
     try {
+      this.graph.removeDependencies(key,context.budget);
       ast = parse(tokenize(source.slice(1),context.budget,context.numericReferences === 'arithmetic'),context.budget);
       const deps = extractDependencies(ast,context);
       if (!this.graph.setDependencies(key,deps,context.budget)) {
-        this.hasCircularFormula = true;
+        this.requiresRegistration = true;
         ast = { type: 'Error', error: new FormulaError(FormulaErrorType.REF, 'Circular reference') };
       }
     } catch (error) {
+      if (error instanceof FormulaError && error.type === FormulaErrorType.NUM) this.requiresRegistration = true;
       ast = { type:'Error', error: error instanceof FormulaError ? error : new FormulaError(FormulaErrorType.VALUE,String(error)) };
     }
     this.formulas.set(key,{source,ast});
@@ -113,19 +115,25 @@ export class FormulaComputeEngine {
 
   processFormula(row: number, col: number, formula: string): ComputeResult[] {
     const key = cellKey(row,col), context = this.context();
-    if (this.hasCircularFormula) return this.rebuildWith(key, formula);
+    if (this.requiresRegistration) return this.rebuildWith(key, formula, context);
     this.register(key,formula,context);
-    return [this.result(key,context), ...this.cascade(key,context)];
+    return this.calculate([key],true,context);
   }
 
   cellChanged(row: number, col: number, value: unknown): ComputeResult[] {
-    const key = cellKey(row,col);
-    if (this.hasCircularFormula && this.formulas.has(key)) return this.rebuildWith(key, value);
+    const key = cellKey(row,col), context = this.context();
+    if (this.requiresRegistration) return this.rebuildWith(key, value, context);
     this.formulas.delete(key);
     this.dependencyDepth.delete(key);
-    this.graph.removeDependencies(key);
     this.cellValues.set(key,value);
-    return this.cascade(key,this.context());
+    try {
+      this.graph.removeDependencies(key,context.budget);
+    } catch (error) {
+      if (!(error instanceof FormulaError)) throw error;
+      this.requiresRegistration = true;
+      return this.invalidate(error);
+    }
+    return this.calculate([key],false,context);
   }
 
   recalculateAll(cells: Array<{row:number;col:number;value:unknown;formula?:string}>): ComputeResult[] {
@@ -137,29 +145,60 @@ export class FormulaComputeEngine {
       const source = typeof cell.value === 'string' && cell.value.startsWith('=') ? cell.value : cell.formula;
       if (source) this.register(key,source,context);
     }
-    const keys = Array.from(this.formulas.keys());
-    return this.graph.getRecalcOrder(keys,true).map(key=>this.result(key,context));
+    return this.calculate(this.formulas.keys(),true,context);
   }
 
   reset(): void {
-    this.hasCircularFormula = false;
+    this.requiresFullCalculation = false;
+    this.requiresRegistration = false;
     this.graph.clear();
     this.cellValues.clear();
     this.dependencyDepth.clear();
     this.formulas.clear();
   }
 
-  private cascade(key: string, context: Pass): ComputeResult[] {
-    return this.graph.getRecalcOrder([key]).map(formula => this.result(formula,context));
+  private calculate(keys: Iterable<string>, includeChanged: boolean, context: Pass): ComputeResult[] {
+    let order: string[];
+    try {
+      order = this.graph.getRecalcOrder(this.requiresFullCalculation ? this.formulas.keys() : keys,
+        this.requiresFullCalculation || includeChanged, context.budget);
+    } catch (error) {
+      if (!(error instanceof FormulaError)) throw error;
+      // Planning stopped before the complete affected set was known. Invalidate cached
+      // formula outputs without traversing further edges or reading referenced cells.
+      return this.invalidate(error);
+    }
+    this.requiresFullCalculation = false;
+    return order.map(key => this.result(key,context));
   }
 
-  /** Re-register rejected edges when a structural formula change may break a cycle. */
-  private rebuildWith(key: string, value: unknown): ComputeResult[] {
+  private invalidate(error: FormulaError): ComputeResult[] {
+    this.requiresFullCalculation = true;
+    return Array.from(this.formulas, ([key, entry]) => {
+      this.cellValues.set(key,error);
+      return {...parseCellKey(key), formula:entry.source, value:error.type,
+        error:{type:error.type,message:error.message}};
+    });
+  }
+
+  /** Re-register sources after a rejected edge or a cycle. Literal cells need no graph traversal. */
+  private rebuildWith(key: string, value: unknown, context: Pass): ComputeResult[] {
     this.cellValues.set(key, value);
-    const cells = Array.from(this.cellValues, ([address, current]) => ({
-      ...parseCellKey(address),
-      value: address === key ? value : this.formulas.get(address)?.source ?? current,
-    }));
-    return this.recalculateAll(cells);
+    const newSource = typeof value === 'string' && value.startsWith('=') ? value : undefined;
+    if (newSource === undefined) this.formulas.delete(key);
+    this.dependencyDepth.delete(key);
+    try {
+      context.budget.spend(this.formulas.size);
+    } catch (error) {
+      if (!(error instanceof FormulaError)) throw error;
+      if (newSource !== undefined) this.formulas.set(key,{source:newSource,ast:{type:'Error',error}});
+      return this.invalidate(error);
+    }
+    this.graph.clear();
+    this.requiresRegistration = false;
+    for (const [address, entry] of this.formulas)
+      if (address !== key) this.register(address,entry.source,context);
+    if (newSource !== undefined) this.register(key,newSource,context);
+    return this.calculate(this.formulas.keys(),true,context);
   }
 }

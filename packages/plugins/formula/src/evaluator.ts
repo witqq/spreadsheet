@@ -56,6 +56,7 @@ function toString(val: unknown): string {
 type AggregateKind = 'sum' | 'average' | 'min' | 'max' | 'count' | 'counta';
 
 interface Calculation {
+  numericResult?: boolean;
   budget: FormulaBudget;
   bounds: FormulaEvaluationOptions['bounds'];
 }
@@ -87,7 +88,7 @@ function aggregate(kind: AggregateKind, args: ASTNode[], resolver: CellValueReso
 
 // ─── Built-in Functions ──────────────────────────────
 
-type FnImpl = (args: ASTNode[], resolver: CellValueResolver, evalNode: (n: ASTNode) => FormulaResult, calc: Calculation) => FormulaResult;
+type FnImpl = (args: ASTNode[], resolver: CellValueResolver, evalNode: (n: ASTNode, numeric?: boolean) => FormulaResult, calc: Calculation) => FormulaResult;
 
 const FUNCTIONS: Record<string, FnImpl> = {
   SUM: (args,resolver,evalNode,calc) => aggregate('sum',args,resolver,evalNode,calc),
@@ -97,20 +98,20 @@ const FUNCTIONS: Record<string, FnImpl> = {
   MAX: (args,resolver,evalNode,calc) => aggregate('max',args,resolver,evalNode,calc),
   COUNTA: (args,resolver,evalNode,calc) => aggregate('counta',args,resolver,evalNode,calc),
 
-  IF(args, _resolver, evalNode) {
+  IF(args, _resolver, evalNode, {numericResult}) {
     if (args.length < 2) return new FormulaError(FormulaErrorType.VALUE, 'IF requires 2-3 arguments');
     const condition = evalNode(args[0]);
     if (condition instanceof FormulaError) return condition;
     const truthValue = toBoolean(condition);
     if (truthValue) {
-      return evalNode(args[1]);
+      return evalNode(args[1], numericResult);
     }
-    return args.length >= 3 ? evalNode(args[2]) : false;
+    return args.length >= 3 ? evalNode(args[2], numericResult) : false;
   },
 
   ABS(args, _resolver, evalNode) {
     if (args.length !== 1) return new FormulaError(FormulaErrorType.VALUE, 'ABS requires 1 argument');
-    const val = evalNode(args[0]);
+    const val = evalNode(args[0], true);
     const n = toNumber(val);
     if (n instanceof FormulaError) return n;
     return Math.abs(n);
@@ -120,13 +121,13 @@ const FUNCTIONS: Record<string, FnImpl> = {
     if (args.length < 1 || args.length > 2) {
       return new FormulaError(FormulaErrorType.VALUE, 'ROUND requires 1-2 arguments');
     }
-    const val = evalNode(args[0]);
+    const val = evalNode(args[0], true);
     const n = toNumber(val);
     if (n instanceof FormulaError) return n;
 
     let digits = 0;
     if (args.length === 2) {
-      const d = evalNode(args[1]);
+      const d = evalNode(args[1], true);
       const dNum = toNumber(d);
       if (dNum instanceof FormulaError) return dNum;
       digits = Math.trunc(dNum);
@@ -206,7 +207,7 @@ const FUNCTIONS: Record<string, FnImpl> = {
     const str = toString(val);
     let numChars = 1;
     if (args.length === 2) {
-      const n = evalNode(args[1]);
+      const n = evalNode(args[1], true);
       const num = toNumber(n);
       if (num instanceof FormulaError) return num;
       numChars = Math.max(0, Math.trunc(num));
@@ -223,7 +224,7 @@ const FUNCTIONS: Record<string, FnImpl> = {
     const str = toString(val);
     let numChars = 1;
     if (args.length === 2) {
-      const n = evalNode(args[1]);
+      const n = evalNode(args[1], true);
       const num = toNumber(n);
       if (num instanceof FormulaError) return num;
       numChars = Math.max(0, Math.trunc(num));
@@ -321,7 +322,7 @@ export function evaluate(
         if (!fn) {
           return new FormulaError(FormulaErrorType.NAME, `Unknown function: ${n.name}`);
         }
-        return fn(n.args, resolver, evalNode, {budget,bounds:options.bounds});
+        return fn(n.args, resolver, evalNode, {budget,bounds:options.bounds,numericResult:arithmetic});
       }
     }
   }

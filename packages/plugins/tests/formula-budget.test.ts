@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { FormulaBudget, FormulaComputeEngine, FormulaError, FormulaErrorType, evaluateFormula, formulaReferences } from '../src/index';
+import { FormulaBudget, FormulaComputeEngine, FormulaError, FormulaErrorType, evaluateFormula, formulaReferences, rebaseFormulaReferences } from '../src/index';
 
 describe('calculation limits and application-supplied values', () => {
+  it('rebases operand spans by identity and preserves new formulas, absolute markers and literals', () => {
+    const columns = [{id:'a',title:'A'},{id:'b',title:'B'}];
+    const rows = [{id:'part',cells:['1','2']},{id:'sum',cells:['=SUM($A$1:B1)&"A1"', '=A1']}];
+    const before = {columns,rows};
+    const swapped = {columns:[columns[1],columns[0]],rows:[
+      {id:'sum',cells:['=42',rows[1].cells[0]]},{id:'part',cells:['2','1']}]};
+    expect(rebaseFormulaReferences(before,swapped)).toEqual([{row:0,column:1,value:'=SUM($B$2:A2)&"A1"'}]);
+    expect(rebaseFormulaReferences(before,{columns,rows:[rows[1]]})).toEqual([
+      {row:0,column:0,value:'=SUM(#REF!)&"A1"'},{row:0,column:1,value:'=#REF!'}]);
+  });
   it('repairs previously circular references when a cycle member becomes a constant or a different formula', () => {
     const engine = new FormulaComputeEngine();
     const cells = [{row:0,col:0,value:'=B1'}, {row:0,col:1,value:'=A1'}, {row:0,col:2,value:'=B1+1'}];
@@ -58,6 +68,11 @@ describe('calculation limits and application-supplied values', () => {
   it('counts source, nested arithmetic and graph dependencies in the workbook calculator', () => {
     const options = {numericReferences:'arithmetic' as const};
     const getCellValue = (row:number) => ['hello', null, 0][row];
+    for (const formula of ['=ABS(A2)+5','=ROUND(A2,0)','=ROUND(5,A2)','=ABS(IF(TRUE,A2,3))','=LEFT("abc",A2)']) {
+      expect(evaluateFormula(formula,{getCellValue},options)).toMatchObject({type:'#VALUE!',message:'Empty source cell'});
+    }
+    expect(evaluateFormula('=ABS(A3)+5',{getCellValue},options)).toBe(5);
+    expect(evaluateFormula('=ROUND(A3,0)',{getCellValue},options)).toBe(0);
     expect(evaluateFormula('=2?',{getCellValue},options)).toMatchObject({type:'#VALUE!'});
     expect(evaluateFormula('="bad',{getCellValue},options)).toMatchObject({type:'#VALUE!'});
     expect(evaluateFormula('="?"',{getCellValue},options)).toBe('?');
@@ -79,6 +94,22 @@ describe('calculation limits and application-supplied values', () => {
       .toMatchObject({type:FormulaErrorType.NUM});
     expect(evaluateFormula('=1+2',{getCellValue:()=>null},{budget:new FormulaBudget({maxLength:2})}))
       .toMatchObject({type:FormulaErrorType.NUM});
+  });
+
+  it('charges existing dependency edges to the next pass and recovers after raising the budget', () => {
+    let reads = 0;
+    const book = new FormulaComputeEngine({limits:{maxWork:75}}, undefined, (_row,_col,value) => { reads++; return value; });
+    book.setCellValue(0,0,1);
+    for (let i=1;i<=12;i++) expect(book.processFormula(i,0,'=A1+1')[0].value).toBe(2);
+    reads = 0;
+    const failed = book.cellChanged(0,0,9);
+    expect(failed).toHaveLength(12);
+    expect(failed.every(r => r.error?.message === 'Formula work limit exceeded')).toBe(true);
+    expect(reads).toBe(0);
+    book.configure({limits:{maxWork:5000}});
+    const recovered = book.cellChanged(0,0,9);
+    expect(recovered).toHaveLength(12);
+    expect(recovered.every(r => r.value === 10)).toBe(true);
   });
 
   it('aggregates an ordinary large range without a function argument per cell', () => {

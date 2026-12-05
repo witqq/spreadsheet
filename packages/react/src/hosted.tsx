@@ -50,6 +50,7 @@ export const HostedSpreadsheet = forwardRef<HostedGrid, HostedSpreadsheetProps>(
     if (!grid) return;
     const prev = painted.current;
     if (props.editable !== prev.editable) grid.setEditable(props.editable);
+    if (props.editOnTap !== prev.editOnTap) grid.setEditOnTap(props.editOnTap ?? false);
     if (props.snapshot !== prev.snapshot) grid.applySnapshot(props.snapshot);
     if (props.presence !== prev.presence) grid.setPresence(props.presence ?? []);
     if (props.theme !== prev.theme) grid.setTheme(props.theme);

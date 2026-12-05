@@ -105,7 +105,7 @@ const releaseManifest = {
     product: 'WitSpreadsheet',
     manifest: 'Package.swift',
     minimumIOS: '16.0',
-    resources: Object.fromEntries(['sheet.html','spreadsheet.js','SheetJS-LICENSE.txt'].map(name =>
+    resources: Object.fromEntries(['sheet.html','spreadsheet.js','references.js','SheetJS-LICENSE.txt'].map(name =>
       [name,hash(fs.readFileSync(path.join(root,'Sources/WitSpreadsheet/Resources',name)))])),
   },
 };

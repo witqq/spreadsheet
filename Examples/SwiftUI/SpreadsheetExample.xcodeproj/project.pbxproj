@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		3B11D28347F2BD0852E9B154 /* WitSpreadsheet in Frameworks */ = {isa = PBXBuildFile; productRef = A7F11D89380B5A0C70541C86 /* WitSpreadsheet */; };
+		41C07647268F36980EAEA8DF /* PluginTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2B0692BD5ECFEE62351224B /* PluginTests.swift */; };
 		45231D93FF3A263A847E1E51 /* Example.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAB1FA21E1FD157D78C789F5 /* Example.swift */; };
 		AAD5B3C74B9ACFCA46303959 /* EmbeddedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 985ADB361C19D47D1C1A0D66 /* EmbeddedTests.swift */; };
 		F704816809A14F753E932CB1 /* SpreadsheetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6D82BB76AA847D86D692020 /* SpreadsheetTests.swift */; };
@@ -36,6 +37,7 @@
 		7959A5A6ED530D6C417DF1E0 /* SpreadsheetExample.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = SpreadsheetExample.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		985ADB361C19D47D1C1A0D66 /* EmbeddedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedTests.swift; sourceTree = "<group>"; };
 		A6D82BB76AA847D86D692020 /* SpreadsheetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpreadsheetTests.swift; sourceTree = "<group>"; };
+		B2B0692BD5ECFEE62351224B /* PluginTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginTests.swift; sourceTree = "<group>"; };
 		B7130F89B8473F7F2B909468 /* wit-table-apple-spreadsheet */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "wit-table-apple-spreadsheet"; path = ../..; sourceTree = SOURCE_ROOT; };
 		E85C0B56FF8C233011F31043 /* EmbeddedTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = EmbeddedTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		EAB1FA21E1FD157D78C789F5 /* Example.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Example.swift; sourceTree = "<group>"; };
@@ -89,6 +91,7 @@
 			isa = PBXGroup;
 			children = (
 				985ADB361C19D47D1C1A0D66 /* EmbeddedTests.swift */,
+				B2B0692BD5ECFEE62351224B /* PluginTests.swift */,
 			);
 			path = Tests;
 			sourceTree = "<group>";
@@ -226,6 +229,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AAD5B3C74B9ACFCA46303959 /* EmbeddedTests.swift in Sources */,
+				41C07647268F36980EAEA8DF /* PluginTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
