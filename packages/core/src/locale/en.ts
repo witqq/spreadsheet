@@ -21,6 +21,9 @@ export const enLocale: Required<SpreadsheetLocale> = {
     insertRowAbove: 'Insert Row Above',
     insertRowBelow: 'Insert Row Below',
     deleteRow: 'Delete Row',
+    insertColumnBefore: 'Insert Column Before',
+    insertColumnAfter: 'Insert Column After',
+    deleteColumn: 'Delete Column',
   },
 
   datePicker: {

@@ -65,6 +65,19 @@ export class SelectionManager {
     };
   }
 
+  /** Restore a selection after resolving its logical addresses in an updated view. */
+  restore(selection: Selection): void {
+    const previous = this.getSelection();
+    this._activeCell = { row: this.clampRow(selection.activeCell.row), col: this.clampCol(selection.activeCell.col) };
+    this._anchorCell = { row: this.clampRow(selection.anchorCell.row), col: this.clampCol(selection.anchorCell.col) };
+    this._ranges = selection.ranges.map(r => this.normalizeRange({
+      startRow: this.clampRow(r.startRow), endRow: this.clampRow(r.endRow),
+      startCol: this.clampCol(r.startCol), endCol: this.clampCol(r.endCol),
+    }));
+    this._type = selection.type;
+    this.notifyChange(previous);
+  }
+
   /** Plain click — select a single cell. */
   selectCell(row: number, col: number): void {
     let r = this.clampRow(row);

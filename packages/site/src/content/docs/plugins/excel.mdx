@@ -9,7 +9,7 @@ import { Code } from '@astrojs/starlight/components';
 
 # Excel Import/Export
 
-The `ExcelPlugin` provides Excel file import and export via [SheetJS](https://sheetjs.com/) (Apache-2.0). SheetJS is **lazy-loaded from CDN** on first use — no bundle size impact until you actually import or export.
+The `ExcelPlugin` reads and writes workbooks with the bundled SheetJS CE parser (Apache-2.0). The plugin loads its local Excel module when the user imports or exports a file.
 
 <ExcelDemo client:visible />
 
@@ -135,6 +135,4 @@ return <button onClick={handleExport}>Export to Excel</button>;
 
 ## SheetJS Loading
 
-SheetJS (v0.20.3) is loaded from CDN on first `importExcel` or `exportExcel` call. This keeps the core bundle small — the ~300KB SheetJS library is only fetched when needed.
-
-If you need to pre-load SheetJS (e.g. to avoid latency on first use), the plugin handles caching automatically after the first load.
+Ship the generated Excel module alongside the plugins entry point for offline use. The npm distribution contains the parser license in `dist/SheetJS-LICENSE.txt`. A1 formulas in the same sheet are translated between worksheet rows and the grid's data rows. External sheet references use cached values when available.

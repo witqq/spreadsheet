@@ -10,6 +10,7 @@
 
 import type { SpreadsheetPlugin, PluginAPI, ConditionalFormatRule, CellRange } from '@witqq/spreadsheet';
 import { ConditionalFormatLayer } from './conditional-format-layer';
+import { CellTextLayer } from '@witqq/spreadsheet';
 
 export const CONDITIONAL_FORMAT_PLUGIN_NAME = 'conditional-format';
 
@@ -48,6 +49,7 @@ export class ConditionalFormattingPlugin implements SpreadsheetPlugin {
 
   private api: PluginAPI | null = null;
   private layer: ConditionalFormatLayer | null = null;
+  private foreground: ConditionalFormatLayer | null = null;
   private rules: ConditionalFormatRule[] = [];
   private requestRender: (() => void) | null = null;
 
@@ -58,10 +60,12 @@ export class ConditionalFormattingPlugin implements SpreadsheetPlugin {
     const cellStore = engine.getCellStore();
     const dataView = engine.getDataView();
 
-    this.layer = new ConditionalFormatLayer(cellStore, dataView);
-
-    // Append layer — it uses destination-over compositing to always paint behind text
-    engine.addRenderLayer(this.layer, 'content');
+    this.layer = new ConditionalFormatLayer(cellStore, dataView, 'background');
+    this.foreground = new ConditionalFormatLayer(cellStore, dataView, 'foreground');
+    const textLayer = engine.getRenderLayer(CellTextLayer);
+    if (textLayer) engine.insertRenderLayerBefore(this.layer, textLayer);
+    else engine.addRenderLayer(this.layer);
+    engine.addRenderLayer(this.foreground);
 
     // Store requestRender for triggering re-renders on rule changes
     this.requestRender = () => engine.requestRender();
@@ -69,6 +73,7 @@ export class ConditionalFormattingPlugin implements SpreadsheetPlugin {
     // Apply any rules that were added before install
     if (this.rules.length > 0) {
       this.layer.setRules(this.rules);
+      this.foreground.setRules(this.rules);
     }
   }
 
@@ -76,6 +81,8 @@ export class ConditionalFormattingPlugin implements SpreadsheetPlugin {
     if (this.layer && this.api) {
       this.api.engine.removeRenderLayer(this.layer);
     }
+    if (this.foreground && this.api) this.api.engine.removeRenderLayer(this.foreground);
+    this.foreground = null;
     this.api = null;
     this.layer = null;
     this.requestRender = null;
@@ -106,6 +113,7 @@ export class ConditionalFormattingPlugin implements SpreadsheetPlugin {
 
   private syncRules(): void {
     this.layer?.setRules(this.rules);
+    this.foreground?.setRules(this.rules);
     this.requestRender?.();
   }
 

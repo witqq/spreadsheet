@@ -50,6 +50,11 @@ export {
   PROGRESSIVE_LOADER_PLUGIN_NAME,
 } from '../progressive-loader/src/index';
 export type { ProgressiveLoaderConfig } from '../progressive-loader/src/index';
+export { HostedSpreadsheet } from './hosted/hosted-spreadsheet';
+export type {
+  HostedSpreadsheetOptions, SpreadsheetAddress, SpreadsheetColumn, SpreadsheetCommand,
+  SpreadsheetPresence, SpreadsheetRow, SpreadsheetSnapshot, SpreadsheetViewSettings,
+} from './hosted/types';
 export {
   DecoratorsPlugin,
   DECORATORS_PLUGIN_NAME,

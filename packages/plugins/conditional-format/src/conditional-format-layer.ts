@@ -5,8 +5,7 @@
  * ConditionalFormatLayer — renders cell backgrounds, data bars, and icons
  * based on conditional formatting rules.
  *
- * Uses destination-over compositing to paint behind existing content
- * (text, selection overlays) regardless of layer order.
+ * The plugin paints backgrounds before native cell content, then draws explicit text/icon overrides.
  */
 
 import type { RenderLayer, RenderContext } from '@witqq/spreadsheet';
@@ -27,7 +26,8 @@ export class ConditionalFormatLayer implements RenderLayer {
   private readonly dataView: DataView;
   private rules: ConditionalFormatRule[] = [];
 
-  constructor(cellStore: CellStore, dataView: DataView) {
+  constructor(cellStore: CellStore, dataView: DataView,
+    private readonly phase: 'all' | 'background' | 'foreground' = 'all') {
     this.cellStore = cellStore;
     this.dataView = dataView;
   }
@@ -163,11 +163,11 @@ export class ConditionalFormatLayer implements RenderLayer {
     if (!evaluateComparison(cellValue, condition.operator, condition.value, condition.value2)) {
       return false;
     }
-    if (rule.style?.bgColor) {
+    if (rule.style?.bgColor && this.phase !== 'foreground') {
       ctx.fillStyle = rule.style.bgColor;
       ctx.fillRect(x, y, w, h);
     }
-    if (rule.style?.textColor && cellValue != null) {
+    if (rule.style?.textColor && cellValue != null && this.phase !== 'background') {
       // Clear cell area and re-render text with conditional format color
       ctx.clearRect(x, y, w, h);
       ctx.fillStyle = rule.style.bgColor ?? bgColor;
@@ -191,6 +191,7 @@ export class ConditionalFormatLayer implements RenderLayer {
   ): boolean {
     const num = toNumber(cellValue);
     if (num === null || condition.stops.length < 2) return false;
+    if (this.phase === 'foreground') return true;
 
     const color = interpolateColor(num, condition.stops);
     ctx.globalAlpha = 0.5;
@@ -215,6 +216,7 @@ export class ConditionalFormatLayer implements RenderLayer {
     const min = condition.minValue ?? 0;
     const max = condition.maxValue ?? 100;
     if (max <= min) return false;
+    if (this.phase === 'foreground') return true;
 
     const ratio = Math.max(0, Math.min(1, (num - min) / (max - min)));
     const barWidth = Math.round(w * ratio);
@@ -242,6 +244,7 @@ export class ConditionalFormatLayer implements RenderLayer {
     if (num === null) return false;
 
     const sorted = [...condition.thresholds].sort((a, b) => b.value - a.value);
+    if (this.phase === 'background') return true;
     let icon = sorted[sorted.length - 1]?.icon ?? '';
     for (const threshold of sorted) {
       if (num >= threshold.value) {

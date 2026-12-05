@@ -4,16 +4,16 @@
 /**
  * ExcelPlugin — SpreadsheetPlugin for Excel import/export via SheetJS.
  *
- * SheetJS (xlsx) is lazy-loaded from CDN on first use.
+ * The package includes SheetJS CE and loads it on first use.
  * Import: parse .xlsx ArrayBuffer, populate CellStore and derive columns.
  * Export: build workbook from CellStore with values, widths, and merges.
  */
 
 import type { SpreadsheetPlugin, PluginAPI, ColumnDef } from '@witqq/spreadsheet';
+import { tokenize, TokenType } from '../../formula/src/tokenizer';
+import { colIndexToLetter, colLetterToIndex } from '../../formula/src/parser';
 
 export const EXCEL_PLUGIN_NAME = 'excel';
-
-const SHEETJS_CDN_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
 
 // SheetJS global type (minimal subset we use)
 interface SheetJSWorkbook {
@@ -33,9 +33,10 @@ interface SheetJSCell {
   v: unknown; // raw value
   w?: string; // formatted text
   z?: string; // number format
+  f?: string;
 }
 
-interface SheetJSLib {
+export interface SheetJSModule {
   read(data: ArrayBuffer, opts?: Record<string, unknown>): SheetJSWorkbook;
   write(wb: SheetJSWorkbook, opts?: Record<string, unknown>): ArrayBuffer;
   utils: {
@@ -49,40 +50,8 @@ interface SheetJSLib {
   };
 }
 
-let xlsxLib: SheetJSLib | null = null;
-let loadPromise: Promise<SheetJSLib> | null = null;
-
-async function loadSheetJS(): Promise<SheetJSLib> {
-  if (xlsxLib) return xlsxLib;
-  if (loadPromise) return loadPromise;
-
-  loadPromise = new Promise<SheetJSLib>((resolve, reject) => {
-    // Check if already loaded (e.g. from a previous script tag)
-    if ((globalThis as Record<string, unknown>).XLSX) {
-      xlsxLib = (globalThis as Record<string, unknown>).XLSX as unknown as SheetJSLib;
-      resolve(xlsxLib);
-      return;
-    }
-
-    const script = document.createElement('script');
-    script.src = SHEETJS_CDN_URL;
-    script.async = true;
-    script.onload = () => {
-      xlsxLib = (globalThis as Record<string, unknown>).XLSX as unknown as SheetJSLib;
-      if (xlsxLib) {
-        resolve(xlsxLib);
-      } else {
-        reject(new Error('SheetJS loaded but XLSX global not found'));
-      }
-    };
-    script.onerror = () => {
-      loadPromise = null;
-      reject(new Error(`Failed to load SheetJS from ${SHEETJS_CDN_URL}`));
-    };
-    document.head.appendChild(script);
-  });
-
-  return loadPromise;
+async function loadSheetJS(): Promise<SheetJSModule> {
+  return import('../vendor/xlsx.mjs');
 }
 
 export interface ExcelImportResult {
@@ -119,89 +88,15 @@ export class ExcelPlugin implements SpreadsheetPlugin {
    */
   async importExcel(buffer: ArrayBuffer, sheetIndex = 0): Promise<ExcelImportResult> {
     const engine = this.getEngine();
-    const XLSX = await loadSheetJS();
-
-    const wb = XLSX.read(buffer, { type: 'array' });
-    const sheetName = wb.SheetNames[sheetIndex];
-    if (!sheetName) {
-      throw new Error(`Sheet index ${sheetIndex} not found (${wb.SheetNames.length} sheets available)`);
-    }
-
-    const ws = wb.Sheets[sheetName];
-    if (!ws || !ws['!ref']) {
-      throw new Error(`Sheet "${sheetName}" is empty`);
-    }
-
-    const range = XLSX.utils.decode_range(ws['!ref']);
-    const headerRow = range.s.r;
-    const dataStartRow = headerRow + 1;
-    const dataRowCount = range.e.r - dataStartRow + 1;
-
-    // Derive columns from header row
-    const columns: ColumnDef[] = [];
-    for (let c = range.s.c; c <= range.e.c; c++) {
-      const cellRef = XLSX.utils.encode_cell({ r: headerRow, c });
-      const cell = ws[cellRef] as SheetJSCell | undefined;
-      const headerText = cell?.w ?? cell?.v?.toString() ?? `Column ${c + 1}`;
-
-      // Check a few data cells to infer type
-      const colType = inferColumnType(ws, XLSX, dataStartRow, c, Math.min(dataRowCount, 10));
-
-      // Get column width from !cols metadata
-      const colMeta = ws['!cols']?.[c];
-      const width = colMeta?.wpx ?? (colMeta?.wch ? colMeta.wch * 7 : 100);
-
-      columns.push({
-        key: `col_${c}`,
-        title: headerText,
-        width: Math.max(50, Math.min(300, width)),
-        type: colType,
-      });
-    }
-
-    // Clear existing data and merges
-    const cellStore = engine.getCellStore();
-    cellStore.clear();
+    const { sheetName, columns, rowCount, cells, merges } = await readExcelSheet(buffer, sheetIndex);
+    const store = engine.getCellStore();
+    store.clear();
     engine.getMergeManager().clearAll();
-
-    // Set row count
-    engine.setRowCount(Math.max(dataRowCount, 0));
-
-    // Populate cell data
-    for (let r = dataStartRow; r <= range.e.r; r++) {
-      const dataRow = r - dataStartRow;
-      for (let c = range.s.c; c <= range.e.c; c++) {
-        const cellRef = XLSX.utils.encode_cell({ r, c });
-        const cell = ws[cellRef] as SheetJSCell | undefined;
-        if (!cell) continue;
-
-        const value = convertCellValue(cell);
-        if (value !== null) {
-          cellStore.setValue(dataRow, c - range.s.c, value);
-        }
-      }
-    }
-
-    // Handle merged regions
-    if (ws['!merges'] && ws['!merges'].length > 0) {
-      for (const merge of ws['!merges']) {
-        // Adjust for header row offset
-        const startRow = merge.s.r - dataStartRow;
-        const endRow = merge.e.r - dataStartRow;
-        if (startRow < 0) continue; // Skip header merges
-
-        engine.mergeCells({
-          startRow,
-          startCol: merge.s.c - range.s.c,
-          endRow,
-          endCol: merge.e.c - range.s.c,
-        });
-      }
-    }
-
+    engine.setRowCount(rowCount);
+    for (const { row, col, value } of cells) store.setValue(row, col, value);
+    for (const range of merges) engine.mergeCells(range);
     engine.requestRender();
-
-    return { columns, rowCount: dataRowCount, sheetName };
+    return { sheetName, columns, rowCount };
   }
 
   /**
@@ -245,6 +140,10 @@ export class ExcelPlugin implements SpreadsheetPlugin {
       } else {
         ws[cellRef] = { t: 's', v: String(v) };
       }
+      if (data.formula) {
+        const formula = moveFormula(data.formula.slice(1), headerOffset, 0);
+        if (formula !== undefined) (ws[cellRef] as SheetJSCell).f = formula;
+      }
       if (row > maxRow) maxRow = row;
       if (col > maxCol) maxCol = col;
     }
@@ -286,9 +185,94 @@ export class ExcelPlugin implements SpreadsheetPlugin {
 
 // ─── Utility functions ────────────────────────────────────────
 
+export interface ExcelSheet extends ExcelImportResult {
+  cells: Array<{ row: number; col: number; value: string | number | boolean }>;
+  merges: Array<{ startRow: number; startCol: number; endRow: number; endCol: number }>;
+}
+
+/** Decode the first row as headers. No running grid or existing data is mutated. */
+export async function readExcelSheet(buffer: ArrayBuffer, sheetIndex = 0): Promise<ExcelSheet> {
+  const XLSX = await loadSheetJS();
+
+  const wb = XLSX.read(buffer, { type: 'array' });
+  const sheetName = wb.SheetNames[sheetIndex];
+  if (!sheetName) {
+    throw new Error(`Sheet index ${sheetIndex} not found (${wb.SheetNames.length} sheets available)`);
+  }
+
+  const ws = wb.Sheets[sheetName];
+  if (!ws || !ws['!ref']) {
+    throw new Error(`Sheet "${sheetName}" is empty`);
+  }
+
+  const range = XLSX.utils.decode_range(ws['!ref']);
+  const headerRow = range.s.r;
+  const dataStartRow = headerRow + 1;
+  const dataRowCount = range.e.r - dataStartRow + 1;
+
+  // Derive columns from header row
+  const columns: ColumnDef[] = [];
+  for (let c = range.s.c; c <= range.e.c; c++) {
+    const cellRef = XLSX.utils.encode_cell({ r: headerRow, c });
+    const cell = ws[cellRef] as SheetJSCell | undefined;
+    const headerText = cell?.w ?? cell?.v?.toString() ?? `Column ${c + 1}`;
+
+    // Check a few data cells to infer type
+    const colType = inferColumnType(ws, XLSX, dataStartRow, c, Math.min(dataRowCount, 10));
+
+    // Get column width from !cols metadata
+    const colMeta = ws['!cols']?.[c];
+    const width = colMeta?.wpx ?? (colMeta?.wch ? colMeta.wch * 7 : 100);
+
+    columns.push({
+      key: `col_${c}`,
+      title: headerText,
+      width: Math.max(50, Math.min(300, width)),
+      type: colType,
+    });
+  }
+  const cells: ExcelSheet['cells'] = [];
+  for (const [ref, entry] of Object.entries(ws)) {
+    if (ref.startsWith('!')) continue;
+    const { r, c } = XLSX.utils.decode_cell(ref);
+    if (r < dataStartRow || c < range.s.c) continue;
+    const cell = entry as SheetJSCell;
+    const formula = cell.f && moveFormula(cell.f, -dataStartRow, -range.s.c);
+    const value = formula ? '=' + formula : convertCellValue(cell);
+    if (value !== null) cells.push({ row: r - dataStartRow, col: c - range.s.c, value });
+  }
+  const merges = (ws['!merges'] ?? []).filter(({ s }) => s.r >= dataStartRow).map(({ s, e }) => ({
+    startRow: s.r - dataStartRow, startCol: s.c - range.s.c,
+    endRow: e.r - dataStartRow, endCol: e.c - range.s.c,
+  }));
+  return { sheetName, columns, rowCount: dataRowCount, cells, merges };
+}
+
+/** Rebase same-sheet A1 references when the worksheet includes an extra header row. */
+function moveFormula(source: string, rows: number, cols: number): string | undefined {
+  // Workbook/sheet references, names with brackets and structured table references
+  // belong to workbook scope. Import their cached value into a single sheet.
+  if (/[!\[\]']/.test(source.replace(/"(?:[^"]|"")*"/g, ''))) return undefined;
+  let result = source;
+  try {
+    for (const token of tokenize(source).reverse()) {
+      if (token.type !== TokenType.CellRef) continue;
+      const ref = /^(\$?)([A-Z]+)(\$?)(\d+)$/.exec(token.value)!;
+      const col = colLetterToIndex(ref[2]) + cols;
+      const row = Number(ref[4]) + rows;
+      if (col < 0 || row < 1) return undefined;
+      result = result.slice(0, token.position) + ref[1] + colIndexToLetter(col) + ref[3] + row
+        + result.slice(token.position + token.value.length);
+    }
+    return result;
+  } catch {
+    return undefined;
+  }
+}
+
 function inferColumnType(
   ws: SheetJSWorksheet,
-  XLSX: SheetJSLib,
+  XLSX: SheetJSModule,
   startRow: number,
   col: number,
   sampleSize: number,

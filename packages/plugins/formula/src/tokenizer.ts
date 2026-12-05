@@ -29,7 +29,7 @@ export interface Token {
   position: number;
 }
 
-const CELL_REF_RE = /^\$?[A-Z]+\$?\d+/;
+const CELL_REF_RE = /^\$?[A-Z]+\$?\d+/i;
 const NUMBER_RE = /^\d+(\.\d+)?([eE][+-]?\d+)?/;
 const TWO_CHAR_OPS = new Set(['<>', '<=', '>=']);
 const SINGLE_OPS = new Set(['+', '-', '*', '/', '^', '=', '<', '>', '&', '%']);
@@ -136,12 +136,13 @@ export function tokenize(formula: string): Token[] {
       // Try cell reference first
       const cellMatch = formula.slice(pos).match(CELL_REF_RE);
       if (cellMatch) {
-        tokens.push({ type: TokenType.CellRef, value: cellMatch[0], position: start });
+        tokens.push({ type: TokenType.CellRef, value: cellMatch[0].toUpperCase(), position: start });
         pos += cellMatch[0].length;
         continue;
       }
 
       // Identifier (function name or boolean)
+      if (ch === '$') throw new SyntaxError('Invalid cell reference');
       let ident = '';
       while (pos < formula.length && /[A-Za-z0-9_.]/.test(formula[pos])) {
         ident += formula[pos];

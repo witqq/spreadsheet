@@ -362,12 +362,8 @@ export class FormulaPlugin implements SpreadsheetPlugin {
     const resolver = this.createResolver();
     const order = this.graph.getRecalcOrder(formulaKeys);
 
-    // Also include formula cells that have NO dependents (they're "roots")
-    const orderedSet = new Set(order);
-    const allToEval = [...order];
-    for (const key of formulaKeys) {
-      if (!orderedSet.has(key)) allToEval.push(key);
-    }
+    const dependents = new Set(order);
+    const allToEval = [...formulaKeys.filter(key => !dependents.has(key)), ...order];
 
     for (const key of allToEval) {
       const { row, col } = parseCellKey(key);
@@ -425,12 +421,8 @@ export class FormulaPlugin implements SpreadsheetPlugin {
     const resolver = this.createResolver();
     const order = this.graph.getRecalcOrder(keys);
 
-    // Include root formula cells not in recalc order
-    const orderedSet = new Set(order);
-    const allToEval = [...order];
-    for (const key of keys) {
-      if (!orderedSet.has(key)) allToEval.push(key);
-    }
+    const dependents = new Set(order);
+    const allToEval = [...keys.filter(key => !dependents.has(key)), ...order];
 
     for (const key of allToEval) {
       const { row, col } = parseCellKey(key);

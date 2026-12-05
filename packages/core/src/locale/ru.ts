@@ -19,6 +19,9 @@ export const ruLocale: Required<SpreadsheetLocale> = {
     insertRowAbove: 'Вставить строку выше',
     insertRowBelow: 'Вставить строку ниже',
     deleteRow: 'Удалить строку',
+    insertColumnBefore: 'Вставить столбец слева',
+    insertColumnAfter: 'Вставить столбец справа',
+    deleteColumn: 'Удалить столбец',
   },
 
   datePicker: {

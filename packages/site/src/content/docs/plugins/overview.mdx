@@ -90,6 +90,46 @@ tableRef.current?.removePlugin('my-plugin');
 | `CollaborationPlugin` | `@witqq/spreadsheet-plugins` | Real-time OT collaboration with remote cursors |
 | `ProgressiveLoaderPlugin` | `@witqq/spreadsheet-plugins` | Non-blocking large dataset loading with progress overlay |
 
+## Application-owned documents
+
+`HostedSpreadsheet` connects the grid and official plugins to immutable `SpreadsheetSnapshot` values containing columns, rows and optional `SpreadsheetViewSettings`. A row carries original strings in column order. Stable string IDs identify rows and columns through sorting, filtering and structural changes.
+
+```ts
+import { HostedSpreadsheet, type SpreadsheetSnapshot } from '@witqq/spreadsheet-plugins';
+
+let snapshot: SpreadsheetSnapshot = {
+  columns: [{ id: 'quantity', title: 'Quantity' }, { id: 'total', title: 'Total' }],
+  rows: [{ id: 'order', cells: ['3', '=A1*2'] }],
+};
+const container = document.createElement('div');
+container.style.cssText = 'position:relative;width:100%;height:240px';
+document.body.append(container);
+const sheet = new HostedSpreadsheet(container, {
+  snapshot,
+  editable: true,
+  onCommand(command) {
+    if (command.type !== 'setCells') throw new Error('This example accepts cell edits only');
+    const rows = snapshot.rows.map(row => ({ ...row, cells: [...row.cells] }));
+    for (const edit of command.edits) {
+      const row = rows.find(row => row.id === edit.rowId);
+      const col = snapshot.columns.findIndex(col => col.id === edit.columnId);
+      if (!row || col < 0) throw new Error('The target no longer exists');
+      row.cells[col] = edit.value;
+    }
+    snapshot = { ...snapshot, rows };
+    sheet.applySnapshot(snapshot);
+  },
+  onCommandError(error) { console.error(error); },
+});
+sheet.setPresence([{ clientId: 'peer', name: 'Sam', color: '#236fa5', rowId: 'order', columnId: 'total' }]);
+```
+
+A `SpreadsheetCommand` describes a cell batch, row or column insertion or deletion, view change, or whole-table replacement from Excel. `onPending(command, id)` runs synchronously. An application can save the command in its local queue before sending it. Resolve `onCommand(command, id)` after acceptance. A failed operation stays in `pendingCommands`. `retryCommand(id)` delivers the same ID while the grid stays editable. The host owns authentication, access checks, idempotency, durable drafts and transport. To restore interrupted input, save `onDraftChange` and pass its logical address and value to `editCell` after reopening. `onDetachedDraft` reports a draft whose target disappeared or became read-only.
+
+`applySnapshot` retains the editor and undo history when values change within the same structure. A changed structure invalidates positional undo history. Surviving selections and drafts follow logical IDs. `setEditable(false)` disables further delivery. Call `destroy()` when removing the grid. The application allows image URLs through `resolveImage`; link actions arrive through `onLink`. `setPresence([])` clears remote cursors.
+
+View settings support sort keys, column widths, a contains filter, general engine filters, conditional-format rules and decorators. An explicit `filters` list takes precedence over `filter`. Formula references use source row order. The application updates raw A1 formulas in its confirmed documents when inserting or moving rows. Hosted Excel import uses the first sheet and its first row as headers. Hosted documents carry values, supported formulas and column widths. External workbook references use cached values. Merged cells, macros and workbook-wide settings fall outside this snapshot format.
+
 ## Custom Plugin Example
 
 A plugin that highlights the active row:

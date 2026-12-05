@@ -21,6 +21,9 @@ export interface SpreadsheetLocale {
     insertRowAbove?: string;
     insertRowBelow?: string;
     deleteRow?: string;
+    insertColumnBefore?: string;
+    insertColumnAfter?: string;
+    deleteColumn?: string;
   };
 
   // ─── Date picker ───

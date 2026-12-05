@@ -71,7 +71,10 @@ export function evaluateFormula(
     return new FormulaError(FormulaErrorType.VALUE, 'Empty expression');
   }
 
-  const tokens = tokenize(expr);
-  const ast = parse(tokens);
-  return evaluate(ast, resolver);
+  try {
+    const ast = parse(tokenize(expr));
+    return evaluate(ast, resolver);
+  } catch (error) {
+    return new FormulaError(FormulaErrorType.VALUE, String(error));
+  }
 }

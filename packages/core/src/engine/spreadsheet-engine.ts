@@ -2185,8 +2185,8 @@ export class SpreadsheetEngine {
   }
 
   /** Get a render layer by constructor type from the pipeline. */
-  getRenderLayer<T extends import('../renderer/render-layer').RenderLayer>(
-    layerClass: new (...args: unknown[]) => T,
+  getRenderLayer<T extends import('../renderer/render-layer').RenderLayer, Args extends unknown[] = []>(
+    layerClass: new (...args: Args) => T,
   ): T | undefined {
     return this.gridRenderer?.getLayer(layerClass);
   }

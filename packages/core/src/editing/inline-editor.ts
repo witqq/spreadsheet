@@ -88,6 +88,11 @@ export class InlineEditor {
     return this.currentCol;
   }
 
+  /** Current input, including a deliberately empty draft. */
+  get draftText(): string | undefined {
+    return this.textarea?.value;
+  }
+
   /**
    * Open the editor on the given cell. If already editing, commits the
    * current cell first.

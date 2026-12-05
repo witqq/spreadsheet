@@ -459,6 +459,7 @@
                   },
                   {
                     "type": "string",
+                    "format": "starts_with",
                     "pattern": "^<svg.*"
                   }
                 ]

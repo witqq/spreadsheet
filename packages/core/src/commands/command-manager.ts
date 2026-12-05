@@ -25,6 +25,7 @@ export interface CommandManagerConfig {
  * - History is bounded by historyLimit (oldest commands are discarded)
  */
 export class CommandManager {
+  private readonly subscribers = new Set<(command: Command, direction: 'execute' | 'undo' | 'redo') => void>();
   private readonly undoStack: Command[] = [];
   private readonly redoStack: Command[] = [];
   private readonly historyLimit: number;
@@ -51,6 +52,7 @@ export class CommandManager {
     }
 
     this.onAfterExecute?.(command);
+    this.subscribers.forEach((handler) => handler(command, 'execute'));
   }
 
   /** Undo the last command. Returns the undone command, or undefined if stack is empty. */
@@ -60,6 +62,7 @@ export class CommandManager {
     command.undo();
     this.redoStack.push(command);
     this.onAfterUndo?.(command);
+    this.subscribers.forEach((handler) => handler(command, 'undo'));
     return command;
   }
 
@@ -70,11 +73,18 @@ export class CommandManager {
     command.execute();
     this.undoStack.push(command);
     this.onAfterRedo?.(command);
+    this.subscribers.forEach((handler) => handler(command, 'redo'));
     return command;
   }
 
   canUndo(): boolean {
     return this.undoStack.length > 0;
+  }
+
+  /** Observe actual mutations, including batch paste, autofill, undo and redo. */
+  subscribe(handler: (command: Command, direction: 'execute' | 'undo' | 'redo') => void): () => void {
+    this.subscribers.add(handler);
+    return () => this.subscribers.delete(handler);
   }
 
   canRedo(): boolean {
