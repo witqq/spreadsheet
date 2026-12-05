@@ -17,6 +17,7 @@
 
 import { type Token, TokenType } from './tokenizer';
 import { FormulaError, FormulaErrorType } from './types';
+import { FormulaBudget } from './budget';
 
 // ─── AST Node Types ──────────────────────────────────
 
@@ -151,7 +152,7 @@ class ParseError extends Error {
   }
 }
 
-export function parse(tokens: Token[]): ASTNode {
+export function parse(tokens: Token[], budget = new FormulaBudget()): ASTNode {
   let pos = 0;
 
   function peek(): Token {
@@ -173,6 +174,7 @@ export function parse(tokens: Token[]): ASTNode {
   }
 
   try {
+    budget.spend(tokens.length);
     const result = parseExpression();
     if (peek().type !== TokenType.EOF) {
       return {
@@ -188,7 +190,7 @@ export function parse(tokens: Token[]): ASTNode {
     const message = e instanceof Error ? e.message : String(e);
     return {
       type: 'Error',
-      error: new FormulaError(FormulaErrorType.VALUE, message),
+      error: e instanceof FormulaError ? e : new FormulaError(FormulaErrorType.VALUE, message),
     };
   }
 
@@ -241,7 +243,7 @@ export function parse(tokens: Token[]): ASTNode {
     let left = parseUnary();
     if (peek().type === TokenType.Operator && peek().value === '^') {
       advance();
-      const right = parsePower(); // Right-associative: 2^3^2 = 2^(3^2)
+      const right = budget.nested(parsePower); // Right-associative: 2^3^2 = 2^(3^2)
       left = { type: 'BinaryOp', op: '^', left, right };
     }
     return left;
@@ -250,7 +252,7 @@ export function parse(tokens: Token[]): ASTNode {
   function parseUnary(): ASTNode {
     if (peek().type === TokenType.Operator && (peek().value === '-' || peek().value === '+')) {
       const op = advance().value;
-      const operand = parseUnary();
+      const operand = budget.nested(parseUnary);
       return { type: 'UnaryOp', op, operand };
     }
     return parsePostfix();
@@ -267,6 +269,11 @@ export function parse(tokens: Token[]): ASTNode {
 
   function parsePrimary(): ASTNode {
     const tok = peek();
+
+    if (tok.type === TokenType.Error) {
+      advance();
+      return { type: 'Error', error: new FormulaError(tok.value as FormulaErrorType) };
+    }
 
     // Number
     if (tok.type === TokenType.Number) {
@@ -292,10 +299,10 @@ export function parse(tokens: Token[]): ASTNode {
       expect(TokenType.OpenParen);
       const args: ASTNode[] = [];
       if (peek().type !== TokenType.CloseParen) {
-        args.push(parseExpression());
+        args.push(budget.nested(parseExpression));
         while (peek().type === TokenType.Comma) {
           advance();
-          args.push(parseExpression());
+          args.push(budget.nested(parseExpression));
         }
       }
       expect(TokenType.CloseParen);
@@ -321,7 +328,7 @@ export function parse(tokens: Token[]): ASTNode {
     // Parenthesized expression
     if (tok.type === TokenType.OpenParen) {
       advance();
-      const expr = parseExpression();
+      const expr = budget.nested(parseExpression);
       expect(TokenType.CloseParen);
       return expr;
     }

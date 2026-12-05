@@ -7,10 +7,16 @@ import type {
 } from '@witqq/spreadsheet';
 
 type FilterValue = string | number | boolean | null;
+import type { FormulaLimits } from '../../formula/src/budget';
+import type { SpreadsheetEngine, EditorCloseReason } from '@witqq/spreadsheet';
 
 export interface SpreadsheetAddress {
   rowId: string;
   columnId: string;
+}
+export interface SpreadsheetDraft extends SpreadsheetAddress {
+  originalValue: string;
+  value: string;
 }
 
 export interface SpreadsheetRow {
@@ -49,12 +55,23 @@ export interface SpreadsheetViewSettings {
 }
 
 export interface SpreadsheetSnapshot {
+  /** Optional application data policy shared by all clients rendering this snapshot. */
+  calculation?: {
+    numericReferences?: boolean | 'arithmetic';
+    limits?: Partial<FormulaLimits>;
+    errors?: readonly (SpreadsheetAddress & { message: string })[];
+  };
   columns: readonly SpreadsheetColumn[];
   rows: readonly SpreadsheetRow[];
   view?: SpreadsheetViewSettings;
 }
 
-export interface SpreadsheetPresence extends SpreadsheetAddress {
+export interface SpreadsheetSelection extends SpreadsheetAddress {
+  endRowId?: string;
+  endColumnId?: string;
+}
+
+export interface SpreadsheetPresence extends SpreadsheetSelection {
   clientId: string;
   name: string;
   color: string;
@@ -77,9 +94,17 @@ export interface HostedSpreadsheetOptions {
   /** Persist the command and ID before awaiting the server. Resolve on acceptance, reject on failure. */
   onCommand: (command: SpreadsheetCommand, id: string) => void | Promise<void>;
   onCommandError?: (error: unknown, command: SpreadsheetCommand, id: string) => void;
-  onSelectionChange?: (address: SpreadsheetAddress | null) => void;
-  onDraftChange?: (draft: SpreadsheetAddress & { value: string }) => void;
-  onDetachedDraft?: (draft: SpreadsheetAddress & { value: string }) => void;
+  onSelectionChange?: (address: SpreadsheetSelection | null) => void;
+  onDraftChange?: (draft: SpreadsheetDraft) => void;
+  onDraftOpen?: (draft: SpreadsheetDraft) => void;
+  onDraftClose?: (draft: SpreadsheetDraft, reason: EditorCloseReason) => void;
+  onDraftCancel?: (draft: SpreadsheetDraft) => void;
+  onDetachedDraft?: (draft: SpreadsheetDraft) => void;
+  beforeCommit?: (draft: SpreadsheetDraft & {reason: EditorCloseReason}) => boolean;
+  getEditorLabel?: (address: SpreadsheetAddress) => string | undefined;
+  onReady?: (engine: SpreadsheetEngine) => void;
+  editOnTap?: boolean;
+  defaultColumnWidth?: number;
   onLink?: (url: string) => void;
   /** Resolve document-provided image URLs under the host's network policy. Omit to disable images. */
   resolveImage?: (url: string) => string | undefined;

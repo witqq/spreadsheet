@@ -7,6 +7,11 @@
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./hosted": {
+      "types": "./dist/hosted.d.ts",
+      "import": "./dist/hosted.js",
+      "require": "./dist/hosted.cjs"
+    },
     ".": {
       "import": "./dist/index.js",
       "require": "./dist/index.cjs",
@@ -31,8 +36,12 @@
     "@witqq/spreadsheet": "^0.7.0"
   },
   "peerDependencies": {
+    "@witqq/spreadsheet-plugins": "^0.7.0",
     "react": "^17.0.0 || ^18.0.0 || ^19.0.0",
     "react-dom": "^17.0.0 || ^18.0.0 || ^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@witqq/spreadsheet-plugins": { "optional": true }
   },
   "devDependencies": {
     "@types/react": "^19.2.18",

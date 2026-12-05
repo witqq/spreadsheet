@@ -8,6 +8,7 @@ declare global {
     commands: SpreadsheetCommand[];
     offline: boolean;
     ids: string[];
+    hold: boolean;
   }
 }
 
@@ -29,6 +30,7 @@ test('host-owned grid retains an active draft by ID, calculates, and round-trips
           window.commands = [];
           window.ids = [];
           window.sheet = new HostedSpreadsheet(document.querySelector('main'), {
+            beforeCommit:()=>!window.hold,getEditorLabel:a=>'Edit '+a.rowId+'/'+a.columnId,
             editable:true,onCommand:(c,id)=>{window.commands.push(c); window.ids.push(id);
               if(window.offline) throw new Error('Offline')},snapshot:{
               columns:[{id:'a',title:'Quantity'},{id:'b',title:'Amount'}],
@@ -56,6 +58,27 @@ test('host-owned grid retains an active draft by ID, calculates, and round-trips
   await expect(page.getByRole('grid')).toBeVisible();
   expect(await page.evaluate(() => window.sheet.engine.getCell(1, 1)?.value)).toBe(7);
   const grid = page.getByRole('grid');
+  const disputed = await page.evaluate(async () => {
+    const sheet = window.sheet;
+    const state = {columns:[{id:'a',title:'A'},{id:'b',title:'B'}],rows:[{id:'r',cells:['001','=A1+1']}]};
+    sheet.applySnapshot({...state,calculation:{numericReferences:'arithmetic',errors:[{rowId:'r',columnId:'a',message:'Disputed'}]}});
+    const source = sheet.engine.getCell(0,0);
+    const dependent = sheet.engine.getCell(0,1)?.value;
+    sheet.editCell({rowId:'r',columnId:'a'});
+    const input = document.querySelector('textarea')?.value;
+    sheet.commitEditing();
+    const bytes = await sheet.exportExcel();
+    await sheet.importExcel(bytes);
+    const exported = window.commands.at(-1);
+    sheet.applySnapshot({...state,rows:[{id:'r',cells:['=IF(TRUE,"004","x")','=A1+1']}],calculation:{numericReferences:'arithmetic'}});
+    return {source,dependent,input,exported,computedText:sheet.engine.getCell(0,0)?.value,
+      computedArithmetic:sheet.engine.getCell(0,1)?.value};
+  });
+  expect(disputed).toMatchObject({source:{value:'001',displayValue:'#VALUE!'},dependent:'#VALUE!',input:'001',
+    computedText:'004',computedArithmetic:'#VALUE!',
+    exported:{type:'replaceTable',snapshot:{rows:[{cells:['001','=A1+1']}]}}});
+  await page.reload();
+  await expect(grid).toBeVisible();
   await page.locator('main').screenshot({ path: test.info().outputPath('formatted-table.png') });
   await grid.dblclick({ position: { x: 85, y: 47 } });
   const editor = page.locator('textarea');
@@ -78,6 +101,13 @@ test('host-owned grid retains an active draft by ID, calculates, and round-trips
     ]);
   });
   await expect(editor).toHaveValue('42');
+  await expect(editor).toHaveAccessibleName('Edit first/a');
+  await page.evaluate(()=>{window.hold=true});
+  await editor.press('Enter');
+  await grid.click({position:{x:220,y:108}});
+  await expect(editor).toBeFocused();
+  expect(await page.evaluate(()=>window.commands.length)).toBe(0);
+  await page.evaluate(()=>{window.hold=false});
   await page
     .locator('main')
     .screenshot({ path: test.info().outputPath('stable-draft-and-peer.png') });
@@ -168,6 +198,15 @@ test('host-owned grid retains an active draft by ID, calculates, and round-trips
     row: 8,
     ranges: [{ startRow: 4, endRow: 8, startCol: 0, endCol: 0 }],
   });
+  const y=(await editor.boundingBox())!.y;
+  await grid.evaluate(el=>{el.scrollTop=24});
+  await expect.poll(async()=>(await editor.boundingBox())!.y).toBe(y-24);
+  await grid.evaluate(el=>{el.scrollTop=700});
+  await expect(editor).toHaveAttribute('data-attached','false');
+  await expect(editor).toHaveValue('not submitted');
+  await grid.evaluate(el=>{el.scrollTop=0});
+  await expect.poll(async()=>(await editor.boundingBox())!.y).toBe(y);
+  await editor.fill('001');
   expect(unexpected).toEqual([]);
   await expect(page.getByRole('grid')).toBeVisible();
   const closed = await page.evaluate(async () => {
@@ -182,6 +221,6 @@ test('host-owned grid retains an active draft by ID, calculates, and round-trips
   });
   expect(closed).toEqual({
     extra: 0,
-    saved: { type: 'setCells', edits: [{ rowId: '6', columnId: 'a', value: 'not submitted' }] },
+    saved: { type: 'setCells', edits: [{ rowId: '6', columnId: 'a', value: '001' }] },
   });
 });

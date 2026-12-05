@@ -11,7 +11,13 @@ export {
 } from '../context-menu/src/index';
 export type { ContextMenuPluginState } from '../context-menu/src/index';
 export { FormulaPlugin, FORMULA_PLUGIN_NAME } from '../formula/src/index';
-export { evaluateFormula } from '../formula/src/index';
+export { evaluateFormula, FormulaError, FormulaErrorType, FormulaBudget } from '../formula/src/index';
+export type { FormulaEvaluationOptions, FormulaLimits, FormulaResult, CellValueResolver } from '../formula/src/index';
+export { formulaReferences } from '../formula/src/references';
+export { parseFormulaNumber } from '../formula/src/tokenizer';
+export type { FormulaReference } from '../formula/src/references';
+export { FormulaComputeEngine } from '../formula/src/formula-compute-engine';
+export type { FormulaCalculationSettings, ComputeResult } from '../formula/src/formula-compute-engine';
 export {
   ConditionalFormattingPlugin,
   ConditionalFormatLayer,
@@ -52,8 +58,8 @@ export {
 export type { ProgressiveLoaderConfig } from '../progressive-loader/src/index';
 export { HostedSpreadsheet } from './hosted/hosted-spreadsheet';
 export type {
-  HostedSpreadsheetOptions, SpreadsheetAddress, SpreadsheetColumn, SpreadsheetCommand,
-  SpreadsheetPresence, SpreadsheetRow, SpreadsheetSnapshot, SpreadsheetViewSettings,
+  HostedSpreadsheetOptions, SpreadsheetAddress, SpreadsheetColumn, SpreadsheetCommand, SpreadsheetDraft,
+  SpreadsheetPresence, SpreadsheetRow, SpreadsheetSelection, SpreadsheetSnapshot, SpreadsheetViewSettings,
 } from './hosted/types';
 export {
   DecoratorsPlugin,

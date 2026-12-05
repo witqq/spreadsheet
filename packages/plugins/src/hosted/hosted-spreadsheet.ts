@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: BUSL-1.1
-import { BatchCellEditCommand, CellEditCommand, SpreadsheetEngine } from '@witqq/spreadsheet';
+import { BatchCellEditCommand, CellEditCommand, SpreadsheetEngine, lightTheme, enLocale } from '@witqq/spreadsheet';
 import type { CellValue, ContextMenuItem, FilterCondition, Selection } from '@witqq/spreadsheet';
 import { ConditionalFormattingPlugin } from '../../conditional-format/src/index';
 import { createContextMenuPlugin } from '../../context-menu/src/index';
 import { DecoratorsPlugin } from '../../decorators/src/index';
 import { ExcelPlugin, readExcelSheet } from '../../excel/src/excel-plugin';
 import { FormulaPlugin } from '../../formula/src/index';
+import { FormulaError, FormulaErrorType } from '../../formula/src/types';
+import { parseFormulaNumber } from '../../formula/src/tokenizer';
 import { ProgressiveLoaderPlugin } from '../../progressive-loader/src/index';
 import { RemoteCursorLayer } from '../collaboration/cursor-layer';
 import type {
   HostedSpreadsheetOptions,
   SpreadsheetAddress,
   SpreadsheetCommand,
+  SpreadsheetDraft,
   SpreadsheetPresence,
   SpreadsheetSnapshot,
   SpreadsheetViewSettings,
@@ -30,6 +33,15 @@ function sourceText(value: CellValue): string {
   return value instanceof Date ? value.toISOString() : String(value ?? '');
 }
 
+function documentId(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2,'0')).join('');
+  return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
+}
+
 function filterValue(value: CellValue | undefined) {
   return value instanceof Date ? value.toISOString() : value;
 }
@@ -45,7 +57,7 @@ interface Interaction {
   active?: SpreadsheetAddress;
   anchor?: SpreadsheetAddress;
   ranges: { start: SpreadsheetAddress; end: SpreadsheetAddress }[];
-  draft?: SpreadsheetAddress & { value: string };
+  draft?: SpreadsheetDraft;
   scroll: { x: number; y: number };
   focused: boolean;
 }
@@ -67,6 +79,7 @@ export class HostedSpreadsheet {
   private view: SpreadsheetViewSettings = {};
   private generation = 0;
   private restoring?: Interaction;
+  private draftAddress?: SpreadsheetAddress;
 
   constructor(
     private readonly container: HTMLElement,
@@ -80,8 +93,9 @@ export class HostedSpreadsheet {
   private input = () => {
     const editor = this.grid.getInlineEditor();
     if (!editor?.isEditing || editor.draftText === undefined) return;
-    const address = this.logicalAddress(editor.editingRow, editor.editingCol);
-    if (address) this.options.onDraftChange?.({ ...address, value: editor.draftText });
+    const address = this.draftAddress;
+    if (address) this.options.onDraftChange?.({ ...address, value: editor.draftText,
+      originalValue:sourceText(editor.input!.originalValue) });
   };
 
   get engine(): SpreadsheetEngine {
@@ -116,7 +130,7 @@ export class HostedSpreadsheet {
   private send(command: SpreadsheetCommand): void {
     if (!this.options.editable || this.applying || this.loading || this.disposed) return;
     // Finish the engine's gesture before a synchronous host can apply its acknowledgement.
-    const id = crypto.randomUUID();
+    const id = documentId();
     this.pending.set(id, command);
     this.options.onPending?.(command, id);
     queueMicrotask(() => {
@@ -146,6 +160,17 @@ export class HostedSpreadsheet {
     this.applySnapshot(this.snapshot);
   }
 
+  setTheme(theme?: HostedSpreadsheetOptions['theme']): void {
+    this.options.theme = theme;
+    this.grid.setTheme(theme ?? lightTheme);
+  }
+
+  setLocale(locale?: HostedSpreadsheetOptions['locale']): void {
+    this.options.locale = locale;
+    this.grid.setLocale(locale ?? enLocale);
+    for (const item of this.menuItems()) this.grid.registerContextMenuItem(item);
+  }
+
   /** Render a confirmed snapshot without recording it as a new user edit. */
   applySnapshot(snapshot: SpreadsheetSnapshot): void {
     if (this.disposed) throw new Error('Spreadsheet has been destroyed');
@@ -167,7 +192,7 @@ export class HostedSpreadsheet {
     const columns = snapshot.columns.map(({ id, title }) => ({
       key: id,
       title,
-      width: widths.get(id) ?? 128,
+      width: widths.get(id) ?? this.options.defaultColumnWidth ?? 128,
     }));
     this.loading = snapshot.rows.length >= 1000;
     const grid = new SpreadsheetEngine({
@@ -180,6 +205,7 @@ export class HostedSpreadsheet {
     });
     this.grid = grid;
     grid.mount(this.container);
+    this.bindEditor(grid);
     grid.getScrollContainer()!.inert = this.loading;
     grid.installPlugin(this.excel);
     grid.installPlugin(new DecoratorsPlugin());
@@ -197,13 +223,14 @@ export class HostedSpreadsheet {
       this.loading = false;
       grid.getScrollContainer()!.inert = false;
       grid.getScrollContainer()!.setAttribute('aria-rowcount', String(snapshot.rows.length));
-      grid.installPlugin(new FormulaPlugin());
+      this.installFormulas();
       this.applyView();
       if (this.restoring) this.restoreInteraction(this.restoring);
       this.restoring = undefined;
       this.setPresence(this.cursors);
       this.applying = false;
       grid.requestRender();
+      this.options.onReady?.(grid);
     };
     this.observe();
     const keys = columns.map((c) => c.key);
@@ -239,7 +266,7 @@ export class HostedSpreadsheet {
   private captureInteraction(): Interaction {
     const selection = this.grid.getSelection();
     const editor = this.grid.getInlineEditor();
-    const address = editor?.isEditing && this.logicalAddress(editor.editingRow, editor.editingCol);
+    const address = editor?.isEditing && this.draftAddress;
     const scroll = this.grid.getScrollManager();
     const active = selection.activeCell,
       anchor = selection.anchorCell;
@@ -252,7 +279,7 @@ export class HostedSpreadsheet {
         const end = this.logicalAddress(r.endRow, r.endCol);
         return start && end ? [{ start, end }] : [];
       }),
-      draft: address ? { ...address, value: editor!.draftText ?? '' } : undefined,
+      draft: address ? { ...address, value: editor!.draftText ?? '',originalValue:sourceText(editor!.input!.originalValue) } : undefined,
       scroll: { x: scroll?.scrollX ?? 0, y: scroll?.scrollY ?? 0 },
       focused: this.container.contains(document.activeElement),
     };
@@ -280,13 +307,13 @@ export class HostedSpreadsheet {
     const editor = grid.getInlineEditor();
     if (draft) {
       const pos = this.location(draft);
-      if (pos && this.options.editable) {
-        if (!editor?.isEditing || editor.editingRow !== pos.row || editor.editingCol !== pos.col) {
-          editor?.cancelAndClose();
-          editor?.open(pos.row, pos.col, draft.value);
-        }
+      if (this.rowIndices.has(draft.rowId) && this.columnIndices.has(draft.columnId) && this.options.editable) {
+        this.draftAddress = {rowId:draft.rowId,columnId:draft.columnId};
+        if (!editor?.isEditing) editor?.open(pos?.row ?? 0,pos?.col ?? 0,draft.value,draft.originalValue);
+        editor?.relocate(pos);
       } else {
-        editor?.cancelAndClose();
+        editor?.cancelAndClose('programmatic');
+        this.draftAddress=undefined;
         this.options.onDetachedDraft?.(draft);
       }
     } else if (state.focused) {
@@ -318,9 +345,15 @@ export class HostedSpreadsheet {
     this.snapshot = next;
     this.view = next.view ?? {};
     if (this.loading) return; // The active loader reads remaining rows from this.snapshot.
-    if (changed) {
+    if (changed || JSON.stringify(previous.calculation) !== JSON.stringify(next.calculation)) {
+      for (const address of previous.calculation?.errors ?? []) {
+        const r = this.rowIndices.get(address.rowId), c = this.columnIndices.get(address.columnId);
+        if (r === undefined || c === undefined) continue;
+        const cell = store.get(r,c);
+        if (cell?.displayValue !== undefined) store.set(r,c,{...cell,displayValue:undefined});
+      }
       this.grid.removePlugin('formula');
-      this.grid.installPlugin(new FormulaPlugin());
+      this.installFormulas();
     }
     if (viewChanged || (ordered && changed)) {
       for (const cell of previous.view?.decorators ?? []) {
@@ -346,6 +379,70 @@ export class HostedSpreadsheet {
     this.grid.requestRender();
   }
 
+  private installFormulas(): void {
+    const policy = this.snapshot.calculation;
+    const errors = new Map<string, FormulaError>();
+    for (const cell of policy?.errors ?? []) {
+      const row = this.rowIndices.get(cell.rowId), col = this.columnIndices.get(cell.columnId);
+      if (row === undefined || col === undefined) continue;
+      const error = new FormulaError(FormulaErrorType.VALUE, cell.message);
+      errors.set(row + ':' + col, error);
+      const store = this.grid.getCellStore();
+      store.set(row, col, { value: null, ...store.get(row,col), displayValue: error.type });
+    }
+    this.grid.installPlugin(new FormulaPlugin({
+      boundToSheet:true, limits:policy?.limits, numericReferences:policy?.numericReferences,
+      resolveReference: (r,c,v,isFormula) => {
+        const error = errors.get(r + ':' + c);
+        if (error) return error;
+        if (!isFormula && typeof v === 'string') {
+          if (policy?.numericReferences) return parseFormulaNumber(v) ?? engineValue(v);
+          return engineValue(v);
+        }
+        return v;
+      },
+    }));
+  }
+
+  private bindEditor(grid: SpreadsheetEngine): void {
+    grid.getInlineEditor()?.setHooks({
+      exactText: true, keepOnScroll: true,
+      label: input => {
+        const address = this.draftAddress ?? this.logicalAddress(input.row,input.col);
+        return address && this.options.getEditorLabel?.(address);
+      },
+      open: input => {
+        if (this.applying) return;
+        this.draftAddress = this.logicalAddress(input.row,input.col);
+        if (this.draftAddress) this.options.onDraftOpen?.({...this.draftAddress,originalValue:sourceText(input.originalValue),value:input.value});
+      },
+      beforeCommit: (input,reason) => {
+        const address = this.draftAddress;
+        if (!address || !this.options.editable || this.disposed) return false;
+        const draft = {...address,originalValue:sourceText(input.originalValue),value:input.value,reason};
+        if (this.options.beforeCommit?.(draft) === false) return false;
+        if (!this.location(address)) {
+          this.send({type:'setCells',edits:[{...address,value:input.value}]});
+          return 'handled';
+        }
+        return true;
+      },
+      close: (input,reason) => {
+        if (this.applying || this.disposed) return;
+        const address = this.draftAddress;
+        this.draftAddress=undefined;
+        if (!address) return;
+        const draft = {...address,originalValue:sourceText(input.originalValue),value:input.value};
+        if (reason==='escape') this.options.onDraftCancel?.(draft);
+        this.options.onDraftClose?.(draft,reason);
+      },
+    });
+    grid.on('cellClick', event => {
+      if (event.inputType==='touch' && this.options.editOnTap && this.options.editable && !event.hitZone && !this.loading)
+        grid.getInlineEditor()?.open(event.row,event.col);
+    });
+  }
+
   private observe(): void {
     const grid = this.grid;
     grid.getCommandManager().subscribe((cmd, direction) => {
@@ -359,13 +456,16 @@ export class HostedSpreadsheet {
       if (edits.length) this.send({ type: 'setCells', edits });
     });
     grid.on('selectionChange', ({ selection }) => {
-      if (!this.applying)
-        this.options.onSelectionChange?.(
-          this.logicalAddress(selection.activeCell.row, selection.activeCell.col) ?? null,
-        );
+      if (this.applying) return;
+      const address = this.logicalAddress(selection.activeCell.row, selection.activeCell.col);
+      const anchor = this.logicalAddress(selection.anchorCell.row, selection.anchorCell.col);
+      const multiple = address && anchor && (address.rowId !== anchor.rowId || address.columnId !== anchor.columnId);
+      this.options.onSelectionChange?.(multiple
+        ? {...address, endRowId:anchor.rowId, endColumnId:anchor.columnId} : address ?? null);
     });
     grid.on('sortChange', ({ sortColumns }) => {
       if (this.applying) return;
+      if (this.draftAddress) grid.getInlineEditor()?.relocate(this.location(this.draftAddress));
       this.changeView({
         ...this.view,
         sort: sortColumns.map(({ col, direction }) => ({
@@ -383,6 +483,7 @@ export class HostedSpreadsheet {
     });
     grid.on('filterChange', () => {
       if (this.applying) return;
+      if (this.draftAddress) grid.getInlineEditor()?.relocate(this.location(this.draftAddress));
       const { filter: _filter, filters: _filters, ...other } = this.view;
       const filters = grid
         .getFilterEngine()
@@ -535,13 +636,26 @@ export class HostedSpreadsheet {
   }
 
   /** Restore a host-saved draft in its original logical cell. */
-  editCell(address: SpreadsheetAddress, value?: string): boolean {
+  editCell(address: SpreadsheetAddress, value?: string, original?: string): boolean {
     const pos = this.location(address);
-    if (!pos || this.loading || !this.options.editable || this.disposed) return false;
-    this.grid.selectCell(pos.row, pos.col);
-    this.grid.getInlineEditor()?.open(pos.row, pos.col, value);
+    if (!this.rowIndices.has(address.rowId) || !this.columnIndices.has(address.columnId) || this.loading ||
+      !this.options.editable || this.disposed) return false;
+    const editor = this.grid.getInlineEditor();
+    if (!editor || (editor.isEditing && !editor.commitAndClose('programmatic'))) return false;
+    if (pos) this.grid.selectCell(pos.row, pos.col);
+    this.draftAddress=address;
+    if (pos) editor.open(pos.row, pos.col, value,original);
+    else {
+      const source = this.snapshot.rows[this.rowIndices.get(address.rowId)!].cells[this.columnIndices.get(address.columnId)!] ?? '';
+      this.applying=true;
+      try {editor.open(0,0,value ?? source,original ?? source);editor.relocate();}
+      finally {this.applying=false;}
+      this.options.onDraftOpen?.({...address,originalValue:original ?? source,value:value ?? source});
+    }
     return true;
   }
+
+  commitEditing(): boolean { return this.grid.getInlineEditor()?.commitAndClose('programmatic') ?? true; }
 
   setPresence(cursors: readonly SpreadsheetPresence[]): void {
     this.cursors = cursors;
@@ -549,7 +663,9 @@ export class HostedSpreadsheet {
       this.cursorLayer.removeCursor(prior.clientId);
     for (const cursor of cursors) {
       const pos = this.location(cursor);
-      if (pos) this.cursorLayer.setCursor(cursor.clientId, { ...cursor, ...pos });
+      const end = cursor.endRowId && cursor.endColumnId
+        ? this.location({rowId:cursor.endRowId, columnId:cursor.endColumnId}) : undefined;
+      if (pos) this.cursorLayer.setCursor(cursor.clientId, { ...cursor, ...pos, endRow:end?.row, endCol:end?.col });
     }
     this.grid.requestRender();
   }
@@ -568,9 +684,9 @@ export class HostedSpreadsheet {
       throw new Error('Spreadsheet changed during import');
     if (sheet.rowCount * sheet.columns.length > maxCells)
       throw new RangeError('Workbook exceeds the import cell limit');
-    const columns = sheet.columns.map((col) => ({ id: crypto.randomUUID(), title: col.title }));
+    const columns = sheet.columns.map((col) => ({ id: documentId(), title: col.title }));
     const rows = Array.from({ length: sheet.rowCount }, () => ({
-      id: crypto.randomUUID(),
+      id: documentId(),
       cells: Array<string>(columns.length).fill(''),
     }));
     for (const { row, col, value } of sheet.cells) rows[row].cells[col] = String(value);

@@ -394,6 +394,7 @@ export class EventTranslator {
     this.eventBus.emit('gridMouseDown', gridEvent);
 
     // Focus the scroll container for keyboard events
+    if (e.defaultPrevented) return;
     this.scrollContainer.focus();
 
     // Dispatch public cellClick for cell-region clicks
@@ -489,6 +490,7 @@ export class EventTranslator {
       clientY: this.touchStartY,
       button: 0,
       bubbles: true,
+      cancelable: true,
     });
     Object.defineProperty(syntheticEvent, 'offsetX', { value: offsetX });
     Object.defineProperty(syntheticEvent, 'offsetY', { value: offsetY });
@@ -508,11 +510,12 @@ export class EventTranslator {
       this.lastTapTime = 0;
     } else {
       this.eventBus.emit('gridMouseDown', gridEvent);
+      if (syntheticEvent.defaultPrevented) { e.preventDefault(); return; }
       this.eventBus.emit('gridMouseUp', gridEvent);
       this.scrollContainer.focus();
 
       if (gridEvent.region === 'cell' && gridEvent.row >= 0 && gridEvent.col >= 0) {
-        this.emitCellClick(gridEvent);
+        this.emitCellClick(gridEvent, 'touch');
       }
 
       this.lastTapTime = now;
@@ -524,13 +527,14 @@ export class EventTranslator {
     e.preventDefault();
   };
 
-  private emitCellClick(gridEvent: GridMouseEvent): void {
+  private emitCellClick(gridEvent: GridMouseEvent, inputType: 'mouse'|'touch' = 'mouse'): void {
     const visibleCols = this.columns.filter((c) => !c.hidden);
     const column = visibleCols[gridEvent.col];
     if (!column) return;
 
     const cellData = this.cellStore.get(this.dataView.getPhysicalRow(gridEvent.row), gridEvent.col);
     this.eventBus.emit('cellClick', {
+      inputType,
       row: gridEvent.row,
       col: gridEvent.col,
       value: cellData?.value ?? null,

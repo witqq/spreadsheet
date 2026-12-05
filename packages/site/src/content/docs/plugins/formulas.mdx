@@ -163,168 +163,32 @@ function App() {
 }
 ```
 
-## Formula Internals
+## Evaluate formulas outside the grid
 
-### Tokenizer
-
-The `tokenize()` function converts a formula string into a token stream:
-
-```typescript
-import { tokenize, TokenType, type Token } from '@witqq/spreadsheet-plugins';
-
-const tokens: Token[] = tokenize('A1*2+SUM(B1:B10)');
-// TokenType: Number, String, Boolean, CellRef, FunctionName, Operator, OpenParen, CloseParen, Comma, Colon, EOF
-```
-
-### Parser
-
-The `parse()` function builds an AST from tokens using recursive descent:
-
-```typescript
-import { parse, type ASTNode } from '@witqq/spreadsheet-plugins';
-
-const ast: ASTNode = parse(tokens);
-```
-
-**AST Node Types:** `NumberNode`, `StringNode`, `BooleanNode`, `CellRefNode`, `RangeNode`, `BinaryOpNode`, `UnaryOpNode`, `FunctionCallNode`, `PercentNode`, `ErrorNode`.
-
-### Evaluator
-
-The `evaluate()` function walks the AST and computes the result:
-
-```typescript
-import { evaluate, type CellValueResolver } from '@witqq/spreadsheet-plugins';
-
-const resolver: CellValueResolver = {
-  getCellValue: (row, col) => cellStore.get(row, col)?.value,
-};
-
-const result = evaluate(ast, resolver); // number | string | boolean | FormulaError
-```
-
-### Dependency Graph Utilities
-
-```typescript
-import { cellKey, parseCellKey, extractDependencies } from '@witqq/spreadsheet-plugins';
-
-cellKey(5, 3);               // "5:3"
-parseCellKey("5:3");          // { row: 5, col: 3 }
-extractDependencies(ast);     // ["0:0", "1:0", "1:1", ...] — all referenced cells
-```
-
-The dependency graph performs topological sort for recalculation order and detects circular references.
-
-### Convenience Helpers
-
-```typescript
-import { evaluateFormula, colLetterToIndex, colIndexToLetter } from '@witqq/spreadsheet-plugins';
-
-// One-shot formula evaluation (tokenize → parse → evaluate)
-const result = evaluateFormula('=SUM(A1:A10)', resolver);
-
-// Column letter/index conversion
-colLetterToIndex('C');   // 2
-colIndexToLetter(2);     // "C"
-```
-
-## Worker Mode
-
-For large datasets, offload formula evaluation to a Web Worker:
+Use the same calculator in a browser, worker or Node application. Supply source values, worksheet bounds and the limits appropriate for your document.
 
 ```ts
-const worker = new Worker(
-  new URL('@witqq/spreadsheet-plugins/formula-worker', import.meta.url),
-  { type: 'module' }
-);
+import { FormulaComputeEngine, FormulaBudget, evaluateFormula, formulaReferences } from '@witqq/spreadsheet-plugins';
 
-const formulaPlugin = new FormulaPlugin({ worker });
-engine.installPlugin(formulaPlugin);
+const workbook = new FormulaComputeEngine({
+  bounds: { rows: 1, columns: 2 },
+  numericReferences: 'arithmetic',
+  limits: { maxDependencyDepth: 64 },
+});
+const results = workbook.recalculateAll([
+  { row: 0, col: 0, value: 3 },
+  { row: 0, col: 1, value: '=A1*2' },
+]); // B1 has value 6
+workbook.cellChanged(0, 0, 4); // B1 has value 8
+
+const value = evaluateFormula('=A1+0,5', { getCellValue: () => 4 }, {
+  numericReferences: 'arithmetic', budget: new FormulaBudget(),
+}); // 4.5
+const refs = formulaReferences('=IF(A1=0,"B2",$C$3)'); // A1 and $C$3
 ```
 
-Worker mode uses `FormulaWorkerBridge` internally. It posts `setCellValue`, `processFormula`, `cellChanged`, and `recalculateAll` messages to the worker thread and receives computed results asynchronously.
+Each reference includes its original UTF-16 start and exclusive end offsets, source spelling, zero-based row and column, and absolute flags. Use these spans when replacing references after moving cells. Quoted cell-like text stays intact.
 
-## API Types
+The arithmetic policy accepts numeric zero, returns a value error for an empty or textual operand in arithmetic, and preserves text for string functions and comparisons. A decimal comma is recognized outside function calls. A resolver can return a `FormulaError` to propagate an unavailable source. Workbook results carry the error code and message. A quoted error code is ordinary text.
 
-### TokenType
-
-Enum of all token categories produced by the tokenizer.
-
-```ts
-enum TokenType {
-  Number = 'Number',
-  String = 'String',
-  Boolean = 'Boolean',
-  CellRef = 'CellRef',
-  FunctionName = 'FunctionName',
-  Operator = 'Operator',
-  OpenParen = 'OpenParen',
-  CloseParen = 'CloseParen',
-  Comma = 'Comma',
-  Colon = 'Colon',
-  EOF = 'EOF',
-}
-```
-
-### Token
-
-A single token produced by `tokenize()`, carrying its type, raw text, and position in the formula string.
-
-```ts
-interface Token {
-  type: TokenType;
-  value: string;
-  position: number;
-}
-```
-
-### ASTNode
-
-Union type of all AST nodes produced by `parse()`.
-
-```ts
-type ASTNode =
-  | NumberNode
-  | StringNode
-  | BooleanNode
-  | CellRefNode
-  | RangeNode
-  | BinaryOpNode
-  | UnaryOpNode
-  | FunctionCallNode
-  | PercentNode
-  | ErrorNode;
-
-interface NumberNode { type: 'Number'; value: number; }
-interface StringNode { type: 'String'; value: string; }
-interface BooleanNode { type: 'Boolean'; value: boolean; }
-interface CellRefNode { type: 'CellRef'; ref: string; col: number; row: number; absCol: boolean; absRow: boolean; }
-interface RangeNode { type: 'Range'; start: CellRefNode; end: CellRefNode; }
-interface BinaryOpNode { type: 'BinaryOp'; op: string; left: ASTNode; right: ASTNode; }
-interface UnaryOpNode { type: 'UnaryOp'; op: string; operand: ASTNode; }
-interface FunctionCallNode { type: 'FunctionCall'; name: string; args: ASTNode[]; }
-interface PercentNode { type: 'Percent'; operand: ASTNode; }
-interface ErrorNode { type: 'Error'; error: FormulaError; }
-```
-
-### Function Implementation (Internal)
-
-The built-in function registry is module-private and cannot be extended at runtime. Each function implementation follows this internal signature:
-
-```ts
-// Internal type — not exported
-type FnImpl = (
-  args: ASTNode[],
-  resolver: CellValueResolver,
-  evalNode: (node: ASTNode) => FormulaResult,
-) => FormulaResult;
-```
-
-### CellValueResolver
-
-Interface for resolving cell values during formula evaluation.
-
-```ts
-interface CellValueResolver {
-  getCellValue(row: number, col: number): unknown;
-}
-```
+A `FormulaBudget` bounds source length, expression depth, total work, cell reads and result text. Passing it to several one-shot evaluations shares their allowance. Workbook recalculation creates a budget per pass. The independent `maxDependencyDepth` limit counts cell references along the evaluated path, including the final source cell. A limit failure produces `#NUM!`. Use `bounds` to reject out-of-sheet references with `#REF!`.

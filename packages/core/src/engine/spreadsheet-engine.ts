@@ -773,7 +773,7 @@ export class SpreadsheetEngine {
 
     // If editor is open, commit and close before processing the click
     if (this.inlineEditor?.isEditing) {
-      this.inlineEditor.commitAndClose('blur');
+      if (!this.inlineEditor.commitAndClose('blur')) { event.originalEvent.preventDefault(); return; }
     }
     // Close overlay editor (date picker, etc.) on grid click
     if (this.activeOverlayEditor?.isOpen) {
@@ -994,7 +994,7 @@ export class SpreadsheetEngine {
 
     // Close any active editor first
     if (this.inlineEditor?.isEditing) {
-      this.inlineEditor.commitAndClose('programmatic');
+      if (!this.inlineEditor.commitAndClose('programmatic')) return;
     }
     if (this.activeOverlayEditor?.isOpen) {
       this.activeOverlayEditor.close('programmatic');

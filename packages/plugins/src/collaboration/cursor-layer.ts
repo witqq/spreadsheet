@@ -16,6 +16,8 @@ export interface RemoteCursor {
   name: string;
   row: number;
   col: number;
+  endRow?: number;
+  endCol?: number;
 }
 
 export class RemoteCursorLayer implements RenderLayer {
@@ -47,25 +49,27 @@ export class RemoteCursorLayer implements RenderLayer {
 
     for (const cursor of this.cursors.values()) {
       const { row, col, color, name } = cursor;
+      const top = Math.min(row, cursor.endRow ?? row), bottom = Math.max(row, cursor.endRow ?? row);
+      const left = Math.min(col, cursor.endCol ?? col), right = Math.max(col, cursor.endCol ?? col);
 
       // Skip if outside viewport
       if (
-        row < viewport.startRow ||
-        row > viewport.endRow ||
-        col < viewport.startCol ||
-        col > viewport.endCol
+        bottom < viewport.startRow ||
+        top > viewport.endRow ||
+        right < viewport.startCol ||
+        left > viewport.endCol
       ) {
         continue;
       }
 
-      const cellRect = geometry.computeCellRect(row, col);
-      if (!cellRect) continue;
+      const cellRect = geometry.computeCellRect(top, left), endRect = geometry.computeCellRect(bottom,right);
+      if (!cellRect || !endRect) continue;
 
       // computeCellRect already includes rowNumberWidth in x and headerHeight in y
       const x = cellRect.x - scrollX;
       const y = cellRect.y - scrollY;
-      const w = cellRect.width;
-      const h = cellRect.height;
+      const w = endRect.x + endRect.width - cellRect.x;
+      const h = endRect.y + endRect.height - cellRect.y;
 
       // Draw cell highlight (semi-transparent fill)
       ctx.fillStyle = color + '33'; // ~20% opacity
@@ -78,11 +82,12 @@ export class RemoteCursorLayer implements RenderLayer {
 
       // Draw name label above the cell
       ctx.font = '11px sans-serif';
+      ctx.textAlign = 'left';
       const textWidth = ctx.measureText(name).width;
       const labelW = textWidth + 8;
       const labelH = 16;
-      const labelX = x;
-      const labelY = y - labelH;
+      const labelX = Math.max(0, Math.min(x,rc.canvasWidth-labelW));
+      const labelY = Math.max(0, y - labelH);
 
       // Label background
       ctx.fillStyle = color;

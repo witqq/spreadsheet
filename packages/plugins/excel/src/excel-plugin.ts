@@ -10,8 +10,8 @@
  */
 
 import type { SpreadsheetPlugin, PluginAPI, ColumnDef } from '@witqq/spreadsheet';
-import { tokenize, TokenType } from '../../formula/src/tokenizer';
-import { colIndexToLetter, colLetterToIndex } from '../../formula/src/parser';
+import { formulaReferences } from '../../formula/src/references';
+import { colIndexToLetter } from '../../formula/src/parser';
 
 export const EXCEL_PLUGIN_NAME = 'excel';
 
@@ -255,14 +255,11 @@ function moveFormula(source: string, rows: number, cols: number): string | undef
   if (/[!\[\]']/.test(source.replace(/"(?:[^"]|"")*"/g, ''))) return undefined;
   let result = source;
   try {
-    for (const token of tokenize(source).reverse()) {
-      if (token.type !== TokenType.CellRef) continue;
-      const ref = /^(\$?)([A-Z]+)(\$?)(\d+)$/.exec(token.value)!;
-      const col = colLetterToIndex(ref[2]) + cols;
-      const row = Number(ref[4]) + rows;
-      if (col < 0 || row < 1) return undefined;
-      result = result.slice(0, token.position) + ref[1] + colIndexToLetter(col) + ref[3] + row
-        + result.slice(token.position + token.value.length);
+    for (const ref of formulaReferences(source).reverse()) {
+      const col = ref.col + cols, row = ref.row + rows;
+      if (!Number.isSafeInteger(col) || !Number.isSafeInteger(row) || col < 0 || row < 0) return undefined;
+      result = result.slice(0, ref.start) + (ref.absoluteCol ? '$' : '') + colIndexToLetter(col)
+        + (ref.absoluteRow ? '$' : '') + (row+1) + result.slice(ref.end);
     }
     return result;
   } catch {

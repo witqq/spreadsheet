@@ -9,6 +9,8 @@
  */
 
 import { type ASTNode } from './parser';
+import { checkAddress, FormulaBudget, visitRange, type FormulaEvaluationOptions } from './budget';
+import { FormulaError, FormulaErrorType } from './types';
 
 /** Create a canonical key for a cell position. */
 export function cellKey(row: number, col: number): string {
@@ -25,27 +27,23 @@ export function parseCellKey(key: string): { row: number; col: number } {
  * Extract all cell references from an AST node (for dependency tracking).
  * Returns an array of cell keys that the formula depends on.
  */
-export function extractDependencies(node: ASTNode): string[] {
+export function extractDependencies(node: ASTNode, options: FormulaEvaluationOptions = {}): string[] {
   const deps: string[] = [];
+  const budget = options.budget ?? new FormulaBudget();
 
   function walk(n: ASTNode): void {
+    budget.nested(() => visit(n));
+  }
+  function visit(n: ASTNode): void {
     switch (n.type) {
       case 'CellRef':
-        if (n.row >= 0 && n.col >= 0) {
-          deps.push(cellKey(n.row, n.col));
-        }
+        checkAddress(n.row, n.col, options.bounds);
+        budget.reference(1);
+        deps.push(cellKey(n.row, n.col));
         break;
 
       case 'Range': {
-        const startRow = Math.min(n.start.row, n.end.row);
-        const endRow = Math.max(n.start.row, n.end.row);
-        const startCol = Math.min(n.start.col, n.end.col);
-        const endCol = Math.max(n.start.col, n.end.col);
-        for (let r = startRow; r <= endRow; r++) {
-          for (let c = startCol; c <= endCol; c++) {
-            deps.push(cellKey(r, c));
-          }
-        }
+        visitRange(n, budget, options.bounds, (row,col) => deps.push(cellKey(row,col)));
         break;
       }
 
@@ -82,6 +80,8 @@ export function extractDependencies(node: ASTNode): string[] {
 }
 
 export class DependencyGraph {
+  private edgeCount = 0;
+  constructor(private readonly maxEdges = 1000000) {}
   /** cell → set of cells it depends on (its formula references) */
   private readonly dependsOn = new Map<string, Set<string>>();
 
@@ -93,9 +93,13 @@ export class DependencyGraph {
    * Replaces any previous dependencies for this cell.
    * Returns true if no circular reference detected, false if circular.
    */
-  setDependencies(cell: string, deps: string[]): boolean {
+  setDependencies(cell: string, deps: string[], budget = new FormulaBudget()): boolean {
+    budget.spend(deps.length);
+    const depSet = new Set(deps);
+    const nextCount = this.edgeCount - (this.dependsOn.get(cell)?.size ?? 0) + depSet.size;
+    if (nextCount > this.maxEdges) throw new FormulaError(FormulaErrorType.NUM, 'Dependency graph limit exceeded');
     // Check for circular reference before committing
-    if (this.wouldCreateCycle(cell, deps)) {
+    if (this.wouldCreateCycle(cell, depSet, budget)) {
       return false;
     }
 
@@ -103,7 +107,7 @@ export class DependencyGraph {
     this.removeDependencies(cell);
 
     // Set new dependencies
-    const depSet = new Set(deps);
+    this.edgeCount = nextCount;
     this.dependsOn.set(cell, depSet);
 
     // Update reverse index
@@ -123,6 +127,7 @@ export class DependencyGraph {
   removeDependencies(cell: string): void {
     const oldDeps = this.dependsOn.get(cell);
     if (oldDeps) {
+      this.edgeCount -= oldDeps.size;
       for (const dep of oldDeps) {
         const set = this.dependedBy.get(dep);
         if (set) {
@@ -140,9 +145,9 @@ export class DependencyGraph {
    * Get all cells that need recalculation when the given cells change,
    * in correct topological order (dependencies first).
    */
-  getRecalcOrder(changedCells: string[]): string[] {
+  getRecalcOrder(changedCells: string[], includeChanged = false): string[] {
     // Collect all affected cells (transitive dependents)
-    const affected = new Set<string>();
+    const affected = new Set<string>(includeChanged ? changedCells : []);
     const queue = [...changedCells];
 
     while (queue.length > 0) {
@@ -224,6 +229,7 @@ export class DependencyGraph {
 
   /** Clear all tracking data. */
   clear(): void {
+    this.edgeCount = 0;
     this.dependsOn.clear();
     this.dependedBy.clear();
   }
@@ -232,33 +238,21 @@ export class DependencyGraph {
    * Check if setting these dependencies for cell would create a cycle.
    * Uses DFS from each dependency back through the graph.
    */
-  private wouldCreateCycle(cell: string, deps: string[]): boolean {
+  private wouldCreateCycle(cell: string, deps: Set<string>, budget: FormulaBudget): boolean {
     // If cell depends on itself directly
-    if (deps.includes(cell)) return true;
+    if (deps.has(cell)) return true;
 
-    // DFS: can we reach `cell` from any of its new deps?
-
-    // We want to check: can any of `deps` reach `cell` through the dependedBy graph?
-    // Actually, we need to check: if cell depends on deps, and some dep transitively depends on cell
-    // That means: from cell's new deps, follow THEIR dependsOn chains to see if we reach cell
-    const visited2 = new Set<string>();
-
-    const canReachCell = (current: string): boolean => {
+    const seen = new Set<string>();
+    const pending = Array.from(deps);
+    while (pending.length) {
+      const current = pending.pop()!;
       if (current === cell) return true;
-      if (visited2.has(current)) return false;
-      visited2.add(current);
-
-      const currentDeps = this.dependsOn.get(current);
-      if (currentDeps) {
-        for (const dep of currentDeps) {
-          if (canReachCell(dep)) return true;
-        }
+      if (seen.has(current)) continue;
+      seen.add(current);
+      for (const dep of this.dependsOn.get(current) ?? []) {
+        budget.spend();
+        pending.push(dep);
       }
-      return false;
-    };
-
-    for (const dep of deps) {
-      if (canReachCell(dep)) return true;
     }
 
     return false;

@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: BUSL-1.1
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
+import type { CSSProperties } from 'react';
+import { HostedSpreadsheet as HostedGrid } from '@witqq/spreadsheet-plugins';
+import type { HostedSpreadsheetOptions, SpreadsheetPresence } from '@witqq/spreadsheet-plugins';
+
+export interface HostedSpreadsheetProps extends HostedSpreadsheetOptions {
+  className?: string;
+  style?: CSSProperties;
+  presence?: readonly SpreadsheetPresence[];
+}
+
+const useCommitEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
+
+/** React binding for application-owned documents. Mount a separate instance for each document. */
+export const HostedSpreadsheet = forwardRef<HostedGrid, HostedSpreadsheetProps>((props, ref) => {
+  const container = useRef<HTMLDivElement>(null);
+  const instance = useRef<HostedGrid | null>(null);
+  const latest = useRef(props);
+  const painted = useRef(props);
+
+  useCommitEffect(() => { latest.current = props; });
+  useCommitEffect(() => {
+    const p = latest.current;
+    const grid = new HostedGrid(container.current!, {
+      ...p,
+      onCommand: (command,id) => latest.current.onCommand(command,id),
+      onPending: (command,id) => latest.current.onPending?.(command,id),
+      onCommandError: (error,command,id) => latest.current.onCommandError?.(error,command,id),
+      onDraftChange: draft => latest.current.onDraftChange?.(draft),
+      onDraftOpen: draft => latest.current.onDraftOpen?.(draft),
+      onDraftClose: (draft,reason) => latest.current.onDraftClose?.(draft,reason),
+      onDraftCancel: draft => latest.current.onDraftCancel?.(draft),
+      beforeCommit: draft => latest.current.beforeCommit?.(draft) ?? true,
+      getEditorLabel: address => latest.current.getEditorLabel?.(address),
+      onReady: engine => latest.current.onReady?.(engine),
+      onDetachedDraft: draft => latest.current.onDetachedDraft?.(draft),
+      onSelectionChange: selection => latest.current.onSelectionChange?.(selection),
+      onLink: url => latest.current.onLink?.(url),
+      resolveImage: url => latest.current.resolveImage?.(url),
+    });
+    instance.current = grid;
+    grid.setPresence(p.presence ?? []);
+    painted.current = p;
+    return () => { grid.destroy(); instance.current = null; };
+  }, []);
+  useImperativeHandle(ref, () => instance.current!, []);
+  useCommitEffect(() => {
+    const grid = instance.current;
+    if (!grid) return;
+    const prev = painted.current;
+    if (props.editable !== prev.editable) grid.setEditable(props.editable);
+    if (props.snapshot !== prev.snapshot) grid.applySnapshot(props.snapshot);
+    if (props.presence !== prev.presence) grid.setPresence(props.presence ?? []);
+    if (props.theme !== prev.theme) grid.setTheme(props.theme);
+    if (props.locale !== prev.locale) grid.setLocale(props.locale);
+    painted.current = props;
+  }, [props]);
+  return <div ref={container} className={props.className} style={{position:'relative',overflow:'hidden',...props.style}} />;
+});
+HostedSpreadsheet.displayName = 'HostedSpreadsheet';

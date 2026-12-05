@@ -178,7 +178,7 @@ export { RowGroupToggleLayer } from './renderer/layers/row-group-toggle-layer';
 
 // Editing
 export { InlineEditor } from './editing/inline-editor';
-export type { InlineEditorConfig, EditorCloseReason } from './editing/inline-editor';
+export type { InlineEditorConfig, EditorCloseReason, InlineEditorHooks, InlineInput } from './editing/inline-editor';
 export { DatePickerOverlay } from './editing/date-picker-overlay';
 export type { DatePickerConfig } from './editing/date-picker-overlay';
 export { DatePickerEditor } from './editing/date-picker-editor';

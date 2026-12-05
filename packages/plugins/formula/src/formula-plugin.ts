@@ -1,455 +1,114 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Copyright (c) 2025 witqq contributors
 
-/**
- * FormulaPlugin — SpreadsheetPlugin that integrates the formula engine with SpreadsheetEngine.
- *
- * Supports two evaluation modes:
- * - Synchronous (default): evaluates on the main thread
- * - Web Worker: offloads evaluation to a background thread
- *
- * Worker mode is activated by passing a Worker instance via options.
- * When Worker is not provided or unavailable, sync mode is used automatically.
- */
-
-import type { SpreadsheetPlugin, PluginAPI, CellValue, CellChangeEvent, CommandEvent } from '@witqq/spreadsheet';
-import { evaluateFormula } from './index';
-import { DependencyGraph, cellKey, parseCellKey, extractDependencies } from './dependency-graph';
-import { parse } from './parser';
-import { tokenize } from './tokenizer';
-import { FormulaError } from './types';
-import type { CellValueResolver } from './types';
+import type { SpreadsheetPlugin, PluginAPI, CellChangeEvent } from '@witqq/spreadsheet';
 import { FormulaWorkerBridge } from './formula-worker-bridge';
-import type { ComputeResult } from './formula-compute-engine';
+import { FormulaComputeEngine, type ComputeResult, type FormulaCalculationSettings } from './formula-compute-engine';
+import type { FormulaLimits } from './budget';
 
 export const FORMULA_PLUGIN_NAME = 'formula';
 
-/** Options for FormulaPlugin. */
 export interface FormulaPluginOptions {
-  /** Pre-created Worker instance for off-main-thread evaluation. */
   worker?: Worker;
-  /** Force synchronous mode even if Worker is provided. Default: false */
   syncOnly?: boolean;
+  limits?: Partial<FormulaLimits>;
+  numericReferences?: FormulaCalculationSettings['numericReferences'];
+  boundToSheet?: boolean;
+  /** A host-specific reference policy runs on the main thread. */
+  resolveReference?: (row: number, col: number, value: unknown, isFormula: boolean) => unknown;
 }
 
+/** Synchronizes the grid with the same bounded calculator used in the worker. */
 export class FormulaPlugin implements SpreadsheetPlugin {
   readonly name = FORMULA_PLUGIN_NAME;
   readonly version = '1.0.0';
-
-  private api!: PluginAPI;
-  private graph = new DependencyGraph();
-  /** Guard against re-entrant cellChange while we update cells. */
-  private processing = false;
-  /** Bound handler references for cleanup. */
-  private cellChangeHandler!: (event: CellChangeEvent) => void;
-  private commandUndoHandler!: (event: CommandEvent) => void;
-  private commandRedoHandler!: (event: CommandEvent) => void;
-
-  // Worker mode
+  private api?: PluginAPI;
   private bridge: FormulaWorkerBridge | null = null;
-  private workerMode = false;
-  private readonly options: FormulaPluginOptions;
+  private settings: FormulaCalculationSettings = {};
+  private calculator = new FormulaComputeEngine();
 
-  constructor(options?: FormulaPluginOptions) {
-    this.options = options ?? {};
-  }
+  constructor(private readonly options: FormulaPluginOptions = {}) {}
 
   install(api: PluginAPI): void {
     this.api = api;
-
-    // Set up Worker mode if a Worker was provided
-    if (!this.options.syncOnly && this.options.worker) {
-      try {
-        this.bridge = new FormulaWorkerBridge(this.options.worker);
-        this.workerMode = true;
-      } catch {
-        this.workerMode = false;
-        this.bridge = null;
-      }
-    }
-
-    const eventBus = api.engine.getEventBus();
-
-    this.cellChangeHandler = (event) => this.onCellChange(event);
-    this.commandUndoHandler = () => this.onUndoRedo();
-    this.commandRedoHandler = () => this.onUndoRedo();
-
-    eventBus.on('cellChange', this.cellChangeHandler);
-    eventBus.on('commandUndo', this.commandUndoHandler);
-    eventBus.on('commandRedo', this.commandRedoHandler);
-
-    if (this.workerMode) {
-      this.initWorkerMode();
-    } else {
-      this.initExistingFormulas();
-    }
+    this.settings = { limits:this.options.limits, numericReferences:this.options.numericReferences };
+    this.calculator = new FormulaComputeEngine(this.settings, (r,c) => api.engine.getCellStore().get(r,c)?.value,
+      this.options.resolveReference);
+    if (!this.options.syncOnly && !this.options.resolveReference && this.options.worker)
+      this.bridge = new FormulaWorkerBridge(this.options.worker);
+    const bus = api.engine.getEventBus();
+    bus.on('cellChange',this.change);
+    bus.on('commandUndo',this.reload);
+    bus.on('commandRedo',this.reload);
+    this.reload();
   }
 
   destroy(): void {
-    const eventBus = this.api.engine.getEventBus();
-    eventBus.off('cellChange', this.cellChangeHandler);
-    eventBus.off('commandUndo', this.commandUndoHandler);
-    eventBus.off('commandRedo', this.commandRedoHandler);
-    this.graph = new DependencyGraph();
+    const bus=this.api?.engine.getEventBus();
+    bus?.off('cellChange',this.change);
+    bus?.off('commandUndo',this.reload);
+    bus?.off('commandRedo',this.reload);
+    this.api=undefined;
+    this.bridge?.destroy();
+    this.bridge=null;
+    this.calculator.reset();
+  }
 
+  isUsingWorker(): boolean { return !!this.bridge; }
+  getDependencyGraph() { return this.calculator.graph; }
+
+  private configure(): void {
+    if (this.api && this.options.boundToSheet)
+      this.settings.bounds={rows:this.api.engine.getRowCount(),columns:this.api.engine.getConfig().columns.length};
+    if (this.settings.bounds || this.settings.limits || this.settings.numericReferences)
+      this.bridge?.configure(this.settings);
+  }
+
+  private reload = (): void => {
+    if (!this.api) return;
+    this.configure();
+    const cells = Array.from(this.api.engine.getCellStore().entries(), ({row,col,data}) =>
+      ({row,col,value:data.value,formula:data.formula}));
     if (this.bridge) {
-      this.bridge.destroy();
-      this.bridge = null;
-      this.workerMode = false;
-    }
-  }
+      if (cells.length) this.receive(this.bridge.recalculateAll(cells));
+    } else this.apply(this.calculator.recalculateAll(cells));
+  };
 
-  /** Whether the plugin is currently using a Web Worker for evaluation. */
-  isUsingWorker(): boolean {
-    return this.workerMode;
-  }
-
-  /** Get the dependency graph (for testing/inspection, sync mode only). */
-  getDependencyGraph(): DependencyGraph {
-    return this.graph;
-  }
-
-  // ---- Event Handlers ----
-
-  private onCellChange(event: CellChangeEvent): void {
-    if (this.processing) return;
-
-    const engine = this.api.engine;
-    const physRow = engine.getDataView().getPhysicalRow(event.row);
-
-    if (this.workerMode && this.bridge) {
-      this.onCellChangeWorker(physRow, event.col, event.newValue);
-    } else {
-      if (typeof event.newValue === 'string' && event.newValue.startsWith('=')) {
-        this.processFormula(physRow, event.col, event.newValue);
-      } else {
-        this.clearFormula(physRow, event.col);
-        this.cascadeFromCell(physRow, event.col);
-      }
-    }
-  }
-
-  // ---- Formula Processing ----
-
-  private processFormula(physRow: number, col: number, formulaStr: string): void {
-    const key = cellKey(physRow, col);
-
-    try {
-      const tokens = tokenize(formulaStr.slice(1));
-      const ast = parse(tokens);
-      const deps = extractDependencies(ast);
-
-      // setDependencies returns false if it would create a cycle
-      const ok = this.graph.setDependencies(key, deps);
-      if (!ok) {
-        this.storeFormulaResult(physRow, col, formulaStr, '#REF!');
-        return;
-      }
-
-      const resolver = this.createResolver();
-      const result = evaluateFormula(formulaStr, resolver);
-      const displayVal = result instanceof FormulaError ? result.toString() : result;
-      this.storeFormulaResult(physRow, col, formulaStr, displayVal as CellValue);
-      this.cascadeFromCell(physRow, col);
-    } catch {
-      this.storeFormulaResult(physRow, col, formulaStr, '#ERROR!');
-    }
-  }
-
-  private storeFormulaResult(
-    physRow: number,
-    col: number,
-    formula: string,
-    computedValue: CellValue,
-  ): void {
-    const cellStore = this.api.engine.getCellStore();
-    const existing = cellStore.get(physRow, col);
-    this.processing = true;
-    cellStore.set(physRow, col, {
-      ...existing,
-      value: computedValue,
-      formula,
-      type: 'formula' as const,
-    });
-    this.api.engine.getDirtyTracker()?.markDirty('cell-update');
-    this.processing = false;
-  }
-
-  private clearFormula(physRow: number, col: number): void {
-    const cellStore = this.api.engine.getCellStore();
-    const existing = cellStore.get(physRow, col);
-    if (!existing?.formula) return;
-
-    const key = cellKey(physRow, col);
-    this.graph.removeDependencies(key);
-
-    this.processing = true;
-    cellStore.set(physRow, col, {
-      value: existing.value,
-      style: existing.style,
-    });
-    this.processing = false;
-  }
-
-  private cascadeFromCell(physRow: number, col: number): void {
-    const key = cellKey(physRow, col);
-    const recalcOrder = this.graph.getRecalcOrder([key]);
-    if (recalcOrder.length === 0) return;
-
-    const resolver = this.createResolver();
-    const cellStore = this.api.engine.getCellStore();
-
-    for (const depKey of recalcOrder) {
-      const { row: depRow, col: depCol } = parseCellKey(depKey);
-      const depCell = cellStore.get(depRow, depCol);
-      if (!depCell?.formula) continue;
-
-      const result = evaluateFormula(depCell.formula, resolver);
-      const displayVal = result instanceof FormulaError ? result.toString() : result;
-      this.storeFormulaResult(depRow, depCol, depCell.formula, displayVal as CellValue);
-    }
-  }
-
-  // ---- Worker Mode ----
-
-  private onCellChangeWorker(physRow: number, col: number, value: CellValue): void {
+  private change = (event: CellChangeEvent): void => {
+    if (!this.api) return;
+    this.configure();
+    const row=this.api.engine.getDataView().getPhysicalRow(event.row), col=event.col, value=event.newValue;
     if (typeof value === 'string' && value.startsWith('=')) {
-      this.bridge!.processFormula(physRow, col, value).then(
-        (results) => this.applyWorkerResults(results),
-        () => {
-          // Worker error: fall back to sync for this operation
-          this.processFormula(physRow, col, value);
-        },
-      );
+      if(this.bridge) this.receive(this.bridge.processFormula(row,col,value));
+      else this.apply(this.calculator.processFormula(row,col,value));
     } else {
-      // Clear formula metadata on main thread
-      this.clearFormula(physRow, col);
-      // Notify Worker and cascade
-      this.bridge!.cellChanged(physRow, col, value).then(
-        (results) => this.applyWorkerResults(results),
-        () => {
-          this.cascadeFromCell(physRow, col);
-        },
-      );
-    }
-  }
-
-  private applyWorkerResults(results: ComputeResult[]): void {
-    if (results.length === 0) return;
-
-    this.processing = true;
-    const cellStore = this.api.engine.getCellStore();
-
-    for (const result of results) {
-      const existing = cellStore.get(result.row, result.col);
-      cellStore.set(result.row, result.col, {
-        ...existing,
-        value: result.value,
-        formula: result.formula,
-        type: 'formula' as const,
-      });
-    }
-
-    this.api.engine.getDirtyTracker()?.markDirty('cell-update');
-    this.api.engine.render();
-    this.processing = false;
-  }
-
-  /** Send all current cell data to the Worker for initialization. */
-  private initWorkerMode(): void {
-    const cellStore = this.api.engine.getCellStore();
-    const cells: Array<{ row: number; col: number; value: unknown; formula?: string }> = [];
-
-    for (const { row, col, data } of cellStore.entries()) {
-      cells.push({
-        row,
-        col,
-        value: data.value,
-        formula: data.formula ?? undefined,
-      });
-    }
-
-    if (cells.length > 0) {
-      this.bridge!.recalculateAll(cells).then(
-        (results) => this.applyWorkerResults(results),
-        () => {
-          // Worker failed: fall back to sync
-          this.workerMode = false;
-          this.bridge?.destroy();
-          this.bridge = null;
-          this.initExistingFormulas();
-        },
-      );
-    }
-  }
-
-  // ---- Undo/Redo ----
-
-  private onUndoRedo(): void {
-    if (this.workerMode && this.bridge) {
-      this.onUndoRedoWorker();
-    } else {
-      this.recalculateAll();
-    }
-  }
-
-  private onUndoRedoWorker(): void {
-    const cellStore = this.api.engine.getCellStore();
-    const cells: Array<{ row: number; col: number; value: unknown; formula?: string }> = [];
-
-    for (const { row, col, data } of cellStore.entries()) {
-      cells.push({
-        row,
-        col,
-        value: data.value,
-        formula: data.formula ?? undefined,
-      });
-    }
-
-    this.bridge!.recalculateAll(cells).then(
-      (results) => {
-        this.applyWorkerResults(results);
-      },
-      () => {
-        this.recalculateAll();
-      },
-    );
-  }
-
-  // ---- Sync Mode: full recalculation ----
-
-  private recalculateAll(): void {
-    const cellStore = this.api.engine.getCellStore();
-    // Collect all formula cell keys from the store
-    const formulaKeys: string[] = [];
-
-    for (const { row, col, data } of cellStore.entries()) {
-      const val = data.value;
-      const hasFormulaStr = typeof val === 'string' && val.startsWith('=');
-      const hasFormulaMeta = !!data.formula;
-      if (hasFormulaStr || hasFormulaMeta) {
-        formulaKeys.push(cellKey(row, col));
+      const store=this.api.engine.getCellStore(), cell=store.get(row,col);
+      if (cell?.formula) {
+        const {formula:_formula,type:_type,...rest}=cell;
+        store.set(row,col,rest);
       }
+      if(this.bridge) this.receive(this.bridge.cellChanged(row,col,value));
+      else this.apply(this.calculator.cellChanged(row,col,value));
     }
+  };
 
-    if (formulaKeys.length === 0) {
-      this.graph.clear();
-      return;
-    }
-
-    // Re-register dependencies for all formula cells
-    for (const key of formulaKeys) {
-      const { row, col } = parseCellKey(key);
-      const cell = cellStore.get(row, col);
-      if (!cell) continue;
-
-      const formulaStr = typeof cell.value === 'string' && cell.value.startsWith('=')
-        ? cell.value
-        : cell.formula;
-      if (!formulaStr) continue;
-
-      try {
-        const tokens = tokenize(formulaStr.slice(1));
-        const ast = parse(tokens);
-        const deps = extractDependencies(ast);
-        this.graph.setDependencies(key, deps);
-      } catch {
-        this.graph.setDependencies(key, []);
-      }
-    }
-
-    // Evaluate all in dependency order
-    const resolver = this.createResolver();
-    const order = this.graph.getRecalcOrder(formulaKeys);
-
-    const dependents = new Set(order);
-    const allToEval = [...formulaKeys.filter(key => !dependents.has(key)), ...order];
-
-    for (const key of allToEval) {
-      const { row, col } = parseCellKey(key);
-      const cell = cellStore.get(row, col);
-      if (!cell) continue;
-
-      const formulaStr = typeof cell.value === 'string' && cell.value.startsWith('=')
-        ? cell.value
-        : cell.formula;
-      if (!formulaStr) continue;
-
-      const result = evaluateFormula(formulaStr, resolver);
-      const displayVal = result instanceof FormulaError ? result.toString() : result;
-      this.storeFormulaResult(row, col, formulaStr, displayVal as CellValue);
-    }
-
-    this.api.engine.getDirtyTracker()?.markDirty('cell-update');
-    this.api.engine.render();
+  private receive(request: Promise<ComputeResult[]>): void {
+    const current=this.bridge;
+    request.then(results => {if(this.api && this.bridge===current)this.apply(results);}, () => {
+      if (!this.api || this.bridge!==current) return;
+      this.bridge=null;
+      current?.destroy();
+      this.reload();
+    });
   }
 
-  // ---- Initialization ----
-
-  /** Scan CellStore for existing formula cells and process them. */
-  private initExistingFormulas(): void {
-    const cellStore = this.api.engine.getCellStore();
-
-    // Collect formula cells
-    const formulaCells: Array<{ row: number; col: number; formula: string }> = [];
-    for (const { row, col, data } of cellStore.entries()) {
-      const formulaStr = data.formula
-        ?? (typeof data.value === 'string' && data.value.startsWith('=') ? data.value : null);
-      if (formulaStr) {
-        formulaCells.push({ row, col, formula: formulaStr });
-      }
-    }
-
-    if (formulaCells.length === 0) return;
-
-    // Register dependencies first
-    const keys: string[] = [];
-    for (const { row, col, formula: formulaStr } of formulaCells) {
-      const key = cellKey(row, col);
-      keys.push(key);
-      try {
-        const tokens = tokenize(formulaStr.slice(1));
-        const ast = parse(tokens);
-        const deps = extractDependencies(ast);
-        this.graph.setDependencies(key, deps);
-      } catch {
-        this.graph.setDependencies(key, []);
-      }
-    }
-
-    // Evaluate in dependency order
-    const resolver = this.createResolver();
-    const order = this.graph.getRecalcOrder(keys);
-
-    const dependents = new Set(order);
-    const allToEval = [...keys.filter(key => !dependents.has(key)), ...order];
-
-    for (const key of allToEval) {
-      const { row, col } = parseCellKey(key);
-      const cell = cellStore.get(row, col);
-      if (!cell) continue;
-      const formulaStr = cell.formula
-        ?? (typeof cell.value === 'string' && cell.value.startsWith('=') ? cell.value : null);
-      if (!formulaStr) continue;
-
-      const result = evaluateFormula(formulaStr, resolver);
-      const displayVal = result instanceof FormulaError ? result.toString() : result;
-      this.storeFormulaResult(row, col, formulaStr, displayVal as CellValue);
-    }
-
-    this.api.engine.getDirtyTracker()?.markDirty('cell-update');
-  }
-
-  // ---- Resolver ----
-
-  private createResolver(): CellValueResolver {
-    const cellStore = this.api.engine.getCellStore();
-    return {
-      getCellValue(row: number, col: number): unknown {
-        const cell = cellStore.get(row, col);
-        if (!cell) return null;
-        return cell.value;
-      },
-    };
+  private apply(results: ComputeResult[]): void {
+    const engine=this.api?.engine;
+    if (!engine || !results.length) return;
+    const store=engine.getCellStore();
+    for (const {row,col,value,formula} of results)
+      store.set(row,col,{...store.get(row,col),value,formula,type:'formula'});
+    engine.getDirtyTracker()?.markDirty('cell-update');
+    engine.requestRender();
   }
 }

@@ -8,7 +8,7 @@
  * Handles request/response correlation via message IDs.
  */
 
-import type { ComputeResult, WorkerRequest, WorkerResponse } from './formula-compute-engine';
+import type { ComputeResult, FormulaCalculationSettings, WorkerRequest, WorkerResponse } from './formula-compute-engine';
 
 export class FormulaWorkerBridge {
   private worker: Worker;
@@ -66,6 +66,10 @@ export class FormulaWorkerBridge {
   /** Wait for the Worker to signal readiness. */
   waitReady(): Promise<void> {
     return this.readyPromise;
+  }
+
+  configure(settings: FormulaCalculationSettings): void {
+    this.worker.postMessage({type:'configure',settings} satisfies WorkerRequest);
   }
 
   /** Send a cell value update to the Worker (fire-and-forget). */

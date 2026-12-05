@@ -121,6 +121,12 @@ runNpm(['install', '--package-lock=false', '--ignore-scripts', '--no-audit', '--
   cwd: consumer, stdio: 'pipe', timeout: 240_000,
 });
 const specifiers = packageSpecs.map(([name]) => name);
+const hostedEntry = '@witqq/spreadsheet-react/hosted';
+execFileSync(process.execPath, ['--input-type=module', '-e',
+  `import assert from 'node:assert/strict'; import {createRequire} from 'node:module';
+  const require=createRequire(import.meta.url);
+  assert.ok((await import('${hostedEntry}')).HostedSpreadsheet);
+  assert.ok(require('${hostedEntry}').HostedSpreadsheet);`], { cwd: consumer, stdio: 'pipe' });
 fs.writeFileSync(path.join(consumer, 'esm.mjs'),
   `const loaded = await Promise.all(${JSON.stringify(specifiers)}.map(name => import(name)));\nconsole.log(JSON.stringify({esm: loaded.length}));\n`);
 const esm = execFileSync(process.execPath, ['esm.mjs'], { cwd: consumer, encoding: 'utf8' }).trim();
@@ -134,10 +140,18 @@ fs.writeFileSync(path.join(consumer, 'cjs.cjs'),
 const commonjs = execFileSync(process.execPath, ['cjs.cjs'], { cwd: consumer, encoding: 'utf8' }).trim();
 assert.equal(commonjs, JSON.stringify({ commonjs: commonjsSpecifiers.length }), 'all advertised CommonJS packages load together');
 
-const typeImports = specifiers.map((name, index) =>
+const formulaContract = `import { evaluateFormula, formulaReferences } from '@witqq/spreadsheet-plugins';
+formulaReferences('=A1').map(reference => reference.row.toFixed());
+evaluateFormula('=A1', { getCellValue: (row, column) => row + column });
+// @ts-expect-error A numeric source must be rejected by the declaration.
+formulaReferences(1);
+// @ts-expect-error A resolver must provide getCellValue.
+evaluateFormula('=1', {});
+`;
+const typeImports = formulaContract + specifiers.map((name, index) =>
   `import type * as Package${index} from '${name}'; type Use${index} = typeof Package${index};`,
 ).join('\n');
-fs.writeFileSync(path.join(consumer, 'contract.ts'), `${typeImports}\nexport type AllPackages = [${specifiers.map((_, index) => `Use${index}`).join(', ')}];\n`);
+fs.writeFileSync(path.join(consumer, 'contract.ts'), `${typeImports}\nimport type { HostedSpreadsheetProps } from '${hostedEntry}';\nexport type AllPackages = [HostedSpreadsheetProps, ${specifiers.map((_, index) => `Use${index}`).join(', ')}];\n`);
 fs.writeFileSync(path.join(consumer, 'tsconfig.json'), `${JSON.stringify({ compilerOptions: {
   strict: true, noEmit: true, module: 'NodeNext', moduleResolution: 'NodeNext',
   target: 'ES2022', jsx: 'react-jsx', skipLibCheck: true,

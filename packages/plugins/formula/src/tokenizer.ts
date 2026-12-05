@@ -9,10 +9,14 @@
  * parentheses, commas, and boolean literals (TRUE, FALSE).
  */
 
+import { FormulaBudget } from './budget';
+import { FormulaError, FormulaErrorType } from './types';
+
 export enum TokenType {
   Number = 'Number',
   String = 'String',
   Boolean = 'Boolean',
+  Error = 'Error',
   CellRef = 'CellRef',
   FunctionName = 'FunctionName',
   Operator = 'Operator',
@@ -30,16 +34,29 @@ export interface Token {
 }
 
 const CELL_REF_RE = /^\$?[A-Z]+\$?\d+/i;
-const NUMBER_RE = /^\d+(\.\d+)?([eE][+-]?\d+)?/;
+const NUMBER_RE = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/;
+const DECIMAL_COMMA_RE = /^(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?/;
+
+/** Decimal source value, an overflow error, or undefined for nonnumeric input. */
+export function parseFormulaNumber(input: string): number | FormulaError | undefined {
+  const raw=input.trim(), magnitude=raw.replace(/^[+-]/,'');
+  if (!magnitude || DECIMAL_COMMA_RE.exec(magnitude)?.[0] !== magnitude) return undefined;
+  const number=Number(raw.replace(',','.'));
+  return Number.isFinite(number) ? number : new FormulaError(FormulaErrorType.NUM,'Number outside the numeric range');
+}
 const TWO_CHAR_OPS = new Set(['<>', '<=', '>=']);
 const SINGLE_OPS = new Set(['+', '-', '*', '/', '^', '=', '<', '>', '&', '%']);
 const BOOLEANS = new Set(['TRUE', 'FALSE']);
+const ERROR_LITERALS = Object.values(FormulaErrorType);
 
 /**
  * Tokenize a formula string (without leading '=').
  */
-export function tokenize(formula: string): Token[] {
+export function tokenize(formula: string, budget = new FormulaBudget(), decimalComma = false): Token[] {
+  budget.source(formula);
   const tokens: Token[] = [];
+  const parens: boolean[]=[];
+  let functions=0;
   let pos = 0;
 
   while (pos < formula.length) {
@@ -72,20 +89,25 @@ export function tokenize(formula: string): Token[] {
           pos++;
         }
       }
-      if (!terminated) {
-        // Unterminated string — push as-is but let parser handle the error
-        // by producing a string token that will likely cause parse issues
-        tokens.push({ type: TokenType.String, value: str, position: start });
-      } else {
-        tokens.push({ type: TokenType.String, value: str, position: start });
-      }
+      if (!terminated && decimalComma)
+        throw new FormulaError(FormulaErrorType.VALUE, 'Unterminated string literal');
+      tokens.push({ type: TokenType.String, value: str, position: start });
       continue;
     }
 
+    if (ch === '#') {
+      const literal = ERROR_LITERALS.find(value => formula.slice(pos, pos + value.length).toUpperCase() === value);
+      if (literal) {
+        tokens.push({ type: TokenType.Error, value: literal, position: pos });
+        pos += literal.length;
+        continue;
+      }
+    }
+
     // Number
-    const numMatch = formula.slice(pos).match(NUMBER_RE);
+    const numMatch = formula.slice(pos).match(decimalComma && !functions ? DECIMAL_COMMA_RE : NUMBER_RE);
     if (numMatch && (tokens.length === 0 || !isCellRefPrecursor(tokens[tokens.length - 1]))) {
-      tokens.push({ type: TokenType.Number, value: numMatch[0], position: pos });
+      tokens.push({ type: TokenType.Number, value: numMatch[0].replace(',','.'), position: pos });
       pos += numMatch[0].length;
       continue;
     }
@@ -106,11 +128,15 @@ export function tokenize(formula: string): Token[] {
 
     // Parentheses
     if (ch === '(') {
+      const call = tokens.at(-1)?.type === TokenType.FunctionName;
+      parens.push(call);
+      if (call) functions++;
       tokens.push({ type: TokenType.OpenParen, value: '(', position: pos });
       pos++;
       continue;
     }
     if (ch === ')') {
+      if (parens.pop()) functions--;
       tokens.push({ type: TokenType.CloseParen, value: ')', position: pos });
       pos++;
       continue;
@@ -135,14 +161,17 @@ export function tokenize(formula: string): Token[] {
       const start = pos;
       // Try cell reference first
       const cellMatch = formula.slice(pos).match(CELL_REF_RE);
-      if (cellMatch) {
+      if (cellMatch && !/^[A-Za-z0-9_.(]/.test(formula.slice(pos + cellMatch[0].length).trimStart())) {
         tokens.push({ type: TokenType.CellRef, value: cellMatch[0].toUpperCase(), position: start });
         pos += cellMatch[0].length;
         continue;
       }
 
       // Identifier (function name or boolean)
-      if (ch === '$') throw new SyntaxError('Invalid cell reference');
+      if (ch === '$') {
+        tokens.push({ type: TokenType.Operator, value: ch, position: pos++ });
+        continue;
+      }
       let ident = '';
       while (pos < formula.length && /[A-Za-z0-9_.]/.test(formula[pos])) {
         ident += formula[pos];
@@ -157,7 +186,8 @@ export function tokenize(formula: string): Token[] {
       continue;
     }
 
-    // Unknown character — skip
+    if (decimalComma)
+      throw new FormulaError(FormulaErrorType.VALUE, 'Unexpected character at position ' + pos);
     pos++;
   }
 

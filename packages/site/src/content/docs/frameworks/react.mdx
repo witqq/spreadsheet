@@ -15,6 +15,23 @@ npm install @witqq/spreadsheet @witqq/spreadsheet-react
 
 ## Spreadsheet Component
 
+For a document saved by your application, install `@witqq/spreadsheet-plugins` and import the hosted component from its own entry. The component owns the grid and its plugins. Send commands through your application's writer and pass the confirmed snapshot back as a prop.
+
+```tsx
+import { HostedSpreadsheet } from '@witqq/spreadsheet-react/hosted';
+import type { HostedSpreadsheetProps } from '@witqq/spreadsheet-react/hosted';
+
+export function DocumentTable(props: HostedSpreadsheetProps) {
+  return <HostedSpreadsheet {...props} style={{ height: 360 }} />;
+}
+```
+
+Give each document a separate React key. `onPending(command, id)` captures a command synchronously. Resolve `onCommand(command, id)` after the durable writer accepts it. The ref exposes the hosted controller, including `retryCommand(id)`, `editCell(address, value, originalValue)`, `commitEditing()` and Excel import/export.
+
+Use the draft lifecycle callbacks to retain unfinished text by row and column ID. Returning false from `beforeCommit` keeps the active editor open when its original value conflicts with the latest document. A change to edit rights or document shape can detach the draft. The host can keep the detached text for recovery. `onReady(engine)` supplies the current underlying engine again after a structural rebuild.
+
+### Local row data
+
 ```tsx
 import { Spreadsheet } from '@witqq/spreadsheet-react';
 

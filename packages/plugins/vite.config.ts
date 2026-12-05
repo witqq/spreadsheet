@@ -1,10 +1,10 @@
 import { defineConfig } from 'vite';
-import dts from 'vite-plugin-dts';
+import { declarations } from '../../scripts/declarations.ts';
 import { readFileSync } from 'node:fs';
 
 export default defineConfig({
   plugins: [
-    dts({ rollupTypes: true }),
+    declarations(),
     {
       name: 'sheetjs-license',
       generateBundle() {

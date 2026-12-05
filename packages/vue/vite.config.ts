@@ -1,9 +1,9 @@
 import { defineConfig } from 'vite';
-import dts from 'vite-plugin-dts';
+import { declarations } from '../../scripts/declarations.ts';
 
 export default defineConfig({
   plugins: [
-    dts({ rollupTypes: true }),
+    declarations(),
   ],
   build: {
     lib: {
