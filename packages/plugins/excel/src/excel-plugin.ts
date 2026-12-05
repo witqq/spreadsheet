@@ -155,8 +155,8 @@ export class ExcelPlugin implements SpreadsheetPlugin {
     });
 
     // Set column widths
-    ws['!cols'] = columns.map((col) => ({
-      wpx: col.width,
+    ws['!cols'] = columns.map((col, index) => ({
+      wpx: engine.getLayoutEngine?.()?.getColumnWidth(index) ?? col.width,
     }));
 
     // Set merged regions
@@ -194,7 +194,7 @@ export interface ExcelSheet extends ExcelImportResult {
 export async function readExcelSheet(buffer: ArrayBuffer, sheetIndex = 0): Promise<ExcelSheet> {
   const XLSX = await loadSheetJS();
 
-  const wb = XLSX.read(buffer, { type: 'array' });
+  const wb = XLSX.read(buffer, { type: 'array', cellStyles: true });
   const sheetName = wb.SheetNames[sheetIndex];
   if (!sheetName) {
     throw new Error(`Sheet index ${sheetIndex} not found (${wb.SheetNames.length} sheets available)`);
@@ -227,7 +227,7 @@ export async function readExcelSheet(buffer: ArrayBuffer, sheetIndex = 0): Promi
     columns.push({
       key: `col_${c}`,
       title: headerText,
-      width: Math.max(50, Math.min(300, width)),
+      width: Number.isFinite(width) && width > 0 ? width : 100,
       type: colType,
     });
   }

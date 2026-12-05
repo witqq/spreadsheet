@@ -18,9 +18,11 @@ test('the official React hosted entry keeps the editor and sends the current cal
   const editor=page.locator('textarea');
   await editor.fill('42');
   const input = await editor.elementHandle();
+  const width = (await editor.boundingBox())!.width;
   await page.getByText('Refresh',{exact:true}).evaluate(button=>(button as HTMLElement).click());
   await expect(editor).toHaveValue('42');
   expect(await input!.evaluate(e=>e===document.activeElement)).toBe(true);
+  expect((await editor.boundingBox())!.width).toBeLessThan(width);
   await page.locator('#root').screenshot({path:test.info().outputPath('react-hosted.png')});
   await editor.press('Enter');
   await expect(page.locator('output')).toContainText('"revision":2');

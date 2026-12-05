@@ -22,6 +22,7 @@ import type { ColumnDef, CellType, CellValue } from '../types/interfaces';
 import type { RowGroupManager } from '../grouping/row-group-manager';
 import type { CellTypeRegistry } from '../types/cell-type-registry';
 import type { HitZonePadding } from '../types/cell-type-registry';
+import { headerIndicators } from '../renderer/header-indicators';
 
 /** Resolve per-side padding from a HitZonePadding value. */
 function resolvePadding(p: HitZonePadding | undefined): {
@@ -53,6 +54,7 @@ function hitTestZone(
 }
 
 export interface EventTranslatorConfig {
+  getHeaderState?: (index: number) => { sorted: boolean; filtered: boolean };
   /** Scroll container element to attach listeners to. */
   scrollContainer: HTMLElement;
   /** Layout engine for coordinate-to-cell hit-testing. */
@@ -76,6 +78,7 @@ export interface EventTranslatorConfig {
 }
 
 export class EventTranslator {
+  private readonly getHeaderState: EventTranslatorConfig['getHeaderState'];
   private readonly scrollContainer: HTMLElement;
   private readonly layoutEngine: LayoutEngine;
   private readonly scrollManager: ScrollManager;
@@ -105,6 +108,7 @@ export class EventTranslator {
   private static readonly DOUBLE_TAP_DISTANCE = 20;
 
   constructor(config: EventTranslatorConfig) {
+    this.getHeaderState = config.getHeaderState;
     this.scrollContainer = config.scrollContainer;
     this.layoutEngine = config.layoutEngine;
     this.scrollManager = config.scrollManager;
@@ -211,10 +215,13 @@ export class EventTranslator {
       const colW = this.layoutEngine.getColumnWidth(col);
       const localX = contentX - colX;
       // Icon zone: rightmost 28px of cell (sort icon right, filter icon left)
-      const iconZoneStart = colW - 28;
+      const state = this.getHeaderState?.(col);
+      const definition = this.columns.filter(column => !column.hidden)[col];
+      const icons = headerIndicators(colW, !!definition?.compactHeader, !!state?.sorted, !!state?.filtered);
+      const iconZoneStart = colW - icons.total;
 
       if (localX >= iconZoneStart) {
-        const midPoint = iconZoneStart + 14;
+        const midPoint = iconZoneStart + icons.filterWidth;
         if (localX >= midPoint) {
           return { region: 'header-sort-icon', row: -1, col };
         } else {

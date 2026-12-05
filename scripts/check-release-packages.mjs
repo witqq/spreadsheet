@@ -101,6 +101,13 @@ const releaseManifest = {
   sourceRevision,
   publishOrder: packageSpecs.map(([name]) => name),
   packages: candidates,
+  swiftPackage: {
+    product: 'WitSpreadsheet',
+    manifest: 'Package.swift',
+    minimumIOS: '16.0',
+    resources: Object.fromEntries(['sheet.html','spreadsheet.js','SheetJS-LICENSE.txt'].map(name =>
+      [name,hash(fs.readFileSync(path.join(root,'Sources/WitSpreadsheet/Resources',name)))])),
+  },
 };
 const manifestFilename = `spreadsheet-release-${version}.json`;
 const manifestPath = path.join(candidateRoot, manifestFilename);

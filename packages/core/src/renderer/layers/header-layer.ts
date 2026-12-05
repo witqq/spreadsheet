@@ -3,11 +3,14 @@
 
 import type { RenderLayer, RenderContext } from '../render-layer';
 import type { SortDirection } from '../../sort/sort-engine';
+import { TextMeasureCache } from '../text-measure-cache';
+import { headerIndicators } from '../header-indicators';
 
 export type HeaderSortState = Map<number, SortDirection>;
 export type HeaderFilterState = Set<number>;
 
 export class HeaderLayer implements RenderLayer {
+  constructor(private readonly textCache = new TextMeasureCache()) {}
   private _sortState: HeaderSortState = new Map();
   private _filterState: HeaderFilterState = new Set();
 
@@ -71,7 +74,7 @@ export class HeaderLayer implements RenderLayer {
 
       ctx.save();
       ctx.beginPath();
-      ctx.rect(cr.x + padding - scrollX, 0, cr.width - padding * 2, headerHeight);
+      ctx.rect(cr.x - scrollX, 0, cr.width, headerHeight);
       ctx.clip();
 
       const sortDir = this._sortState.get(i);
@@ -79,14 +82,22 @@ export class HeaderLayer implements RenderLayer {
 
       // Icon zone layout: rightmost 28px of cell
       // [... title ...][filter 14px][sort 14px]
-      const iconZoneRight = cr.x + cr.width - padding - scrollX;
+      const icons = headerIndicators(cr.width, !!col.compactHeader, !!sortDir, hasFilter);
+      const iconZoneRight = cr.x + cr.width - scrollX;
       const sortCenterX = iconZoneRight - 7; // center of right 14px
-      const filterCenterX = iconZoneRight - 21; // center of left 14px
+      const filterCenterX = iconZoneRight - icons.sortWidth - 7;
       const centerY = headerHeight / 2;
 
       // Title — shift left if icons present, to avoid overlap
-      const titleX = cr.x + cr.width / 2 - scrollX;
-      ctx.fillText(col.title, titleX, centerY);
+      const titleLeft = cr.x + padding - scrollX;
+      const titleWidth = Math.max(0, cr.width - padding * 2 - icons.total);
+      const title = this.textCache.truncateText(ctx, col.title, ctx.font, titleWidth);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(titleLeft, 0, titleWidth, headerHeight);
+      ctx.clip();
+      ctx.fillText(title, titleLeft + titleWidth / 2, centerY);
+      ctx.restore();
 
       // Sort icon (right 14px of icon zone)
       if (sortDir) {
@@ -103,7 +114,7 @@ export class HeaderLayer implements RenderLayer {
         }
         ctx.closePath();
         ctx.fill();
-      } else {
+      } else if (icons.sortWidth) {
         // Dimmed up/down arrows to indicate sortability
         const arrowSize = 3;
         ctx.globalAlpha = 0.3;
@@ -137,7 +148,7 @@ export class HeaderLayer implements RenderLayer {
         ctx.closePath();
         ctx.fill();
         ctx.fillStyle = theme.colors.headerText;
-      } else {
+      } else if (icons.filterWidth) {
         // Dimmed funnel to indicate filter availability
         const fSize = 3;
         ctx.globalAlpha = 0.25;

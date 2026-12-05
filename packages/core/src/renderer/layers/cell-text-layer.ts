@@ -75,7 +75,7 @@ export class CellTextLayer implements RenderLayer {
         if (!shouldWrap) continue;
 
         const cellType = col.type ?? cellData.type ?? this.typeRegistry.detectType(cellData.value);
-        const renderer = this.typeRegistry.get(cellType);
+        const renderer = this.typeRegistry.get(cellType, cellData.value);
 
         // Custom cell type renderers with measureHeight take priority
         if (renderer.measureHeight) {
@@ -248,7 +248,7 @@ export class CellTextLayer implements RenderLayer {
       }
 
       const cellType = col.type ?? cellData.type ?? this.typeRegistry.detectType(rawValue);
-      const renderer = this.typeRegistry.get(cellType);
+      const renderer = this.typeRegistry.get(cellType, rawValue);
 
       // Collect applicable decorators for this cell
       const decorators = this.typeRegistry.getDecorators(physRow, c, cellData);

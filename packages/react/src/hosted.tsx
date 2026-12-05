@@ -53,6 +53,7 @@ export const HostedSpreadsheet = forwardRef<HostedGrid, HostedSpreadsheetProps>(
     if (props.snapshot !== prev.snapshot) grid.applySnapshot(props.snapshot);
     if (props.presence !== prev.presence) grid.setPresence(props.presence ?? []);
     if (props.theme !== prev.theme) grid.setTheme(props.theme);
+    if (props.defaultColumnWidth !== prev.defaultColumnWidth) grid.setDefaultColumnWidth(props.defaultColumnWidth);
     if (props.locale !== prev.locale) grid.setLocale(props.locale);
     painted.current = props;
   }, [props]);

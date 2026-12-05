@@ -11,6 +11,7 @@ export const ruLocale: Required<SpreadsheetLocale> = {
   formatLocale: 'ru-RU',
 
   contextMenu: {
+    filterColumn: 'Фильтр столбца',
     cut: 'Вырезать',
     copy: 'Копировать',
     paste: 'Вставить',

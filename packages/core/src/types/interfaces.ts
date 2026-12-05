@@ -184,6 +184,8 @@ export interface ColumnDef {
   readonly frozen?: boolean;
   /** Enable sorting by clicking this column header. */
   readonly sortable?: boolean;
+  /** Show only active sort/filter controls in headers narrower than 96 CSS pixels. */
+  readonly compactHeader?: boolean;
   /** Enable filtering on this column. */
   readonly filterable?: boolean;
   /** Allow inline editing of cells in this column. */

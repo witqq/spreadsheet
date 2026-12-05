@@ -22,6 +22,7 @@ export interface SpreadsheetLocale {
     insertRowBelow?: string;
     deleteRow?: string;
     insertColumnBefore?: string;
+    filterColumn?: string;
     insertColumnAfter?: string;
     deleteColumn?: string;
   };

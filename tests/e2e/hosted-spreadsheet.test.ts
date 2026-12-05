@@ -58,9 +58,51 @@ test('host-owned grid retains an active draft by ID, calculates, and round-trips
   await expect(page.getByRole('grid')).toBeVisible();
   expect(await page.evaluate(() => window.sheet.engine.getCell(1, 1)?.value)).toBe(7);
   const grid = page.getByRole('grid');
+  const narrow = await page.evaluate(async () => {
+    const sheet=window.sheet;
+    sheet.setDefaultColumnWidth(79);
+    sheet.applySnapshot({columns:['Статья','Количество','Цена','Сумма'].map((title,i)=>({id:String(i),title})),
+      rows:[{id:'r',cells:['Запись','2','1500','=B1*C1']}]});
+    const ctx = sheet.engine.getCanvasElement()!.getContext('2d')!, original=ctx.fillText;
+    const texts:string[]=[];
+    ctx.fillText=function(text,x,y,...args){texts.push(text);original.call(this,text,x,y,...args)};
+    sheet.engine.getDirtyTracker()?.markDirty('full');sheet.engine.requestRender();
+    await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
+    ctx.fillText=original;return texts;
+  });
+  expect(narrow).toEqual(expect.arrayContaining(['Статья','Цена','Сумма']));
+  await grid.click({position:{x:120,y:16}});
+  expect(await page.evaluate(()=>window.commands.length)).toBe(0);
+  await page.locator('main').screenshot({path:test.info().outputPath('compact-headers.png')});
+  await page.reload();await expect(grid).toBeVisible();
+  const rejected = await page.evaluate(async () => {
+    const sheet=window.sheet;
+    sheet.applySnapshot({columns:[{id:'a',title:'Количество в коробке'},{id:'b',title:'Итого'}],
+      rows:[{id:'r',cells:['1500','=A1*2']}],view:{sort:[{columnId:'a',direction:'asc'}],widths:[{columnId:'a',pixels:100}]}});
+    const target=sheet.engine.getCanvasElement()!.getContext('2d')!;
+    const original=target.fillText;
+    const texts:{text:string;x:number;align:string}[]=[];
+    target.fillText=function(text,x,y,...args){texts.push({text,x,align:this.textAlign});original.call(this,text,x,y,...args)};
+    sheet.engine.getDirtyTracker()?.markDirty('full');sheet.engine.requestRender();
+    await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
+    target.fillText=original;
+    window.offline=true;
+    sheet.editCell({rowId:'r',columnId:'a'},'9','1500');
+    sheet.commitEditing();
+    await Promise.resolve(); await Promise.resolve();
+    const id=[...sheet.pendingCommands.keys()][0];
+    const value=sheet.engine.getCell(0,0)?.value,dependent=sheet.engine.getCell(0,1)?.value;
+    const discarded=sheet.discardCommand(id);
+    return {value,dependent,discarded,texts};
+  });
+  expect(rejected).toMatchObject({value:1500,dependent:3000,discarded:true});
+  expect(rejected.texts.some(t=>t.text.startsWith('К') && t.text.endsWith('…') && t.x<100)).toBe(true);
+  expect(rejected.texts).toContainEqual(expect.objectContaining({text:'3,000',align:'right'}));
+  await page.reload();await expect(grid).toBeVisible();
   const disputed = await page.evaluate(async () => {
     const sheet = window.sheet;
-    const state = {columns:[{id:'a',title:'A'},{id:'b',title:'B'}],rows:[{id:'r',cells:['001','=A1+1']}]};
+    const state = {columns:[{id:'a',title:'A'},{id:'b',title:'B'}],rows:[{id:'r',cells:['001','=A1+1']}],
+      view:{widths:[{columnId:'a',pixels:384},{columnId:'b',pixels:180}]}};
     sheet.applySnapshot({...state,calculation:{numericReferences:'arithmetic',errors:[{rowId:'r',columnId:'a',message:'Disputed'}]}});
     const source = sheet.engine.getCell(0,0);
     const dependent = sheet.engine.getCell(0,1)?.value;
@@ -76,7 +118,7 @@ test('host-owned grid retains an active draft by ID, calculates, and round-trips
   });
   expect(disputed).toMatchObject({source:{value:'001',displayValue:'#VALUE!'},dependent:'#VALUE!',input:'001',
     computedText:'004',computedArithmetic:'#VALUE!',
-    exported:{type:'replaceTable',snapshot:{rows:[{cells:['001','=A1+1']}]}}});
+    exported:{type:'replaceTable',snapshot:{rows:[{cells:['001','=A1+1']}],view:{widths:[{pixels:384},{pixels:180}]}}}});
   await page.reload();
   await expect(grid).toBeVisible();
   await page.locator('main').screenshot({ path: test.info().outputPath('formatted-table.png') });

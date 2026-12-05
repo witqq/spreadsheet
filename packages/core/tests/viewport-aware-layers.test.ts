@@ -148,10 +148,10 @@ describe('Fixed positioning and content clipping', () => {
 
       // Column text x positions should be offset by -scrollX
       const fillTextCalls = (ctx.fillText as ReturnType<typeof vi.fn>).mock.calls;
-      // Column 1 center: 100 + 50 - 50 = 100 (x=100 + width/2=50 - scrollX=50)
+      // Center the title in the width remaining before the sort and filter indicators.
       const col1Text = fillTextCalls.find(([text]) => text === 'Column 1');
       expect(col1Text).toBeDefined();
-      expect(col1Text![1]).toBe(100 + 50 - 50); // cr.x + cr.width/2 - scrollX
+      expect(col1Text![1]).toBe(100 + (100 - 28) / 2 - 50);
     });
   });
 

@@ -1,6 +1,6 @@
 # @witqq/spreadsheet
 
-Canvas-based spreadsheet and datagrid engine for React, Vue, Angular, and vanilla JS. Zero external dependencies in the core package.
+Canvas-based spreadsheet and datagrid engine for React, Vue, Angular, vanilla JS and SwiftUI on iPhone. The JavaScript core has zero external dependencies.
 
 [![CI](https://github.com/witqq/spreadsheet/actions/workflows/ci.yml/badge.svg)](https://github.com/witqq/spreadsheet/actions/workflows/ci.yml)
 
@@ -28,6 +28,8 @@ function App() {
 
 ## Packages
 
+For iOS 16 and later, add this repository to Xcode Package Dependencies and link the `WitSpreadsheet` product. The package includes its WebKit runtime and offline Excel reader. [SwiftUI guide](https://spreadsheet.witqq.dev/frameworks/swiftui/) · [SwiftUI example](Examples/SwiftUI)
+
 | Package | Path | npm | Description |
 |---------|------|-----|-------------|
 | [`@witqq/spreadsheet`](packages/core/README.md) | `packages/core/` | [![npm](https://img.shields.io/npm/v/@witqq/spreadsheet.svg)](https://www.npmjs.com/package/@witqq/spreadsheet) | Canvas engine — rendering, editing, selection, data model, commands, theming, localization. 224 exports. |
@@ -44,6 +46,7 @@ Each package README contains full API documentation with all exported functions,
 
 ```
 Need a spreadsheet in your app?
+├── Using SwiftUI on iPhone? → WitSpreadsheet (Swift Package Manager)
 ├── Using React?       → @witqq/spreadsheet-react
 ├── Using Vue 3?       → @witqq/spreadsheet-vue
 ├── Using Angular?     → @witqq/spreadsheet-angular

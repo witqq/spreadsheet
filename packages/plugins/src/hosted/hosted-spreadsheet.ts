@@ -76,6 +76,7 @@ export class HostedSpreadsheet {
   private disposed = false;
   private readonly pending = new Map<string, SpreadsheetCommand>();
   private readonly inFlight = new Set<string>();
+  private readonly optimisticCells = new Map<string, string>();
   private view: SpreadsheetViewSettings = {};
   private generation = 0;
   private restoring?: Interaction;
@@ -132,6 +133,8 @@ export class HostedSpreadsheet {
     // Finish the engine's gesture before a synchronous host can apply its acknowledgement.
     const id = documentId();
     this.pending.set(id, command);
+    if (command.type === 'setCells') for (const edit of command.edits)
+      this.optimisticCells.set(JSON.stringify([edit.rowId, edit.columnId]), id);
     this.options.onPending?.(command, id);
     queueMicrotask(() => {
       void this.retryCommand(id);
@@ -144,9 +147,11 @@ export class HostedSpreadsheet {
     this.inFlight.add(id);
     try {
       await this.options.onCommand(command, id);
+      this.finishOptimisticCells(command,id,false);
       this.pending.delete(id);
       return true;
     } catch (error) {
+      this.finishOptimisticCells(command,id,true);
       this.options.onCommandError?.(error, command, id);
       return false;
     } finally {
@@ -163,6 +168,50 @@ export class HostedSpreadsheet {
   setTheme(theme?: HostedSpreadsheetOptions['theme']): void {
     this.options.theme = theme;
     this.grid.setTheme(theme ?? lightTheme);
+  }
+
+  setDefaultColumnWidth(width = 128): void {
+    if (!Number.isFinite(width) || width <= 0) throw new RangeError('Column width must be positive');
+    this.options.defaultColumnWidth = width;
+    const saved = new Set(this.view.widths?.map(item => item.columnId));
+    const updates = new Map<number, number>();
+    this.snapshot.columns.forEach((column, i) => { if (!saved.has(column.id)) updates.set(i,width); });
+    this.grid.applyColumnWidths(updates);
+    if (this.draftAddress) this.grid.getInlineEditor()?.relocate(this.location(this.draftAddress));
+  }
+
+  /** Discard a failed or unsent operation. A delivery already in flight must settle first. */
+  discardCommand(id: string): boolean {
+    const command = this.pending.get(id);
+    if (!command || this.inFlight.has(id)) return false;
+    this.finishOptimisticCells(command,id,true);
+    return this.pending.delete(id);
+  }
+
+  private finishOptimisticCells(command: SpreadsheetCommand, id: string, rollback: boolean): void {
+    if (command.type !== 'setCells') return;
+    let restored = false;
+    for (const edit of command.edits) {
+      const key = JSON.stringify([edit.rowId,edit.columnId]);
+      if (this.optimisticCells.get(key) !== id) continue;
+      this.optimisticCells.delete(key);
+      if (!rollback || this.disposed || this.loading) continue;
+      const r = this.rowIndices.get(edit.rowId), c = this.columnIndices.get(edit.columnId);
+      if (r === undefined || c === undefined) continue;
+      const value = engineValue(this.snapshot.rows[r].cells[c]);
+      const store = this.grid.getCellStore(), current = store.get(r,c);
+      if ((current?.formula ?? current?.value) === value) continue;
+      store.set(r,c,{ ...current, value, formula:undefined, type:undefined });
+      restored = true;
+    }
+    if (restored) {
+      this.applying = true;
+      try {
+        this.grid.removePlugin('formula');
+        this.installFormulas();
+        this.grid.requestRender();
+      } finally { this.applying = false; }
+    }
   }
 
   setLocale(locale?: HostedSpreadsheetOptions['locale']): void {
@@ -192,6 +241,7 @@ export class HostedSpreadsheet {
     const columns = snapshot.columns.map(({ id, title }) => ({
       key: id,
       title,
+      compactHeader: true,
       width: widths.get(id) ?? this.options.defaultColumnWidth ?? 128,
     }));
     this.loading = snapshot.rows.length >= 1000;
@@ -550,6 +600,8 @@ export class HostedSpreadsheet {
       }
     }
     const labels = this.grid.getLocale().contextMenu;
+    result.push({id:'filter-column', label:labels.filterColumn!, contexts:['header'],
+      isDisabled:()=>!this.options.editable || this.loading, action:({col})=>this.grid.openFilterPanel(col)});
     for (const [id, label] of [
       ['insert-column-before', labels.insertColumnBefore!],
       ['insert-column-after', labels.insertColumnAfter!],

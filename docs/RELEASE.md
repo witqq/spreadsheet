@@ -10,6 +10,10 @@ Configure an npm GitHub Actions trusted publisher for each of the six packages w
 
 ## Prepare the complete candidate set
 
+Swift Package Manager resolves the `WitSpreadsheet` product from the same Git tag. Its sources, public WebKit bridge and bundled resources are in `Sources/`. After changing the engine or Excel parser, run `npm run build:apple` and commit the regenerated runtime and license. The package gate compares their bytes with a fresh build. The release manifest inventories `Package.swift`, the product name, minimum iOS version and resource digests.
+
+On macOS, run the shared `SpreadsheetExample` scheme in `Examples/SwiftUI/SpreadsheetExample.xcodeproj` on an iPhone simulator. Its tests exercise the standalone SwiftUI view, multiple embedded slots and the system document picker. Preserve the simulator test result with the local release evidence.
+
 Set the same version in all six public manifests and the matching `@witqq/spreadsheet` dependency range in the five dependent packages. Update the lockfile and changelog, then run from a clean feature branch:
 
 ```sh

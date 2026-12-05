@@ -260,7 +260,9 @@ export class CellTypeRegistry {
   }
 
   /** Get the renderer for a given cell type. Falls back to string renderer. */
-  get(type: CellType): CellTypeRenderer {
+  get(type: CellType, value?: CellValue): CellTypeRenderer {
+    if (type === 'formula' && !this.renderers.has(type) && value !== undefined)
+      return this.get(this.detectType(value));
     return this.renderers.get(type) ?? stringRenderer;
   }
 

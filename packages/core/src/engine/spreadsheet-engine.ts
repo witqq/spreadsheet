@@ -422,6 +422,10 @@ export class SpreadsheetEngine {
 
     // Create event translator for DOM-to-spreadsheet event mapping
     this.eventTranslator = new EventTranslator({
+      getHeaderState: col => ({
+        sorted: this.sortEngine.sortColumns.some(item => item.col === col),
+        filtered: !!this.filterEngine.getColumnFilters(col)?.length,
+      }),
       scrollContainer: this.scrollManager.getElement(),
       layoutEngine: this.layoutEngine,
       scrollManager: this.scrollManager,
@@ -1765,6 +1769,16 @@ export class SpreadsheetEngine {
 
   getLayoutEngine(): LayoutEngine | null {
     return this.layoutEngine;
+  }
+
+  /** Project host layout without adding a resize command to local history. */
+  applyColumnWidths(widths: Map<number, number>): void {
+    if (!this.layoutEngine || !this.gridRenderer) return;
+    this.layoutEngine.setColumnWidthsBatch(widths);
+    for (const [col, width] of widths) this.gridRenderer.getGeometry().setColumnWidth(col, width);
+    this.syncScrollDimensions();
+    this.dirtyTracker?.markDirty('full');
+    this.requestRender();
   }
 
   getViewportManager(): ViewportManager | null {

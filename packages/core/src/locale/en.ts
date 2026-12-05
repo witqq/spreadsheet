@@ -13,6 +13,7 @@ export const enLocale: Required<SpreadsheetLocale> = {
   formatLocale: 'en-US',
 
   contextMenu: {
+    filterColumn: 'Filter column',
     cut: 'Cut',
     copy: 'Copy',
     paste: 'Paste',
