@@ -2,6 +2,56 @@ import { describe, expect, it } from 'vitest';
 import { FormulaBudget, FormulaComputeEngine, FormulaError, FormulaErrorType, evaluateFormula, formulaReferences, rebaseFormulaReferences } from '../src/index';
 
 describe('calculation limits and application-supplied values', () => {
+  it('keeps reference errors local and rebases independent valid operands with exact source offsets', () => {
+    const cases = [
+      ['=A0', '=A0'], ['=$a$000', '=$a$000'],
+      ['=A999999999999999999999', '=A999999999999999999999'],
+      ['=ZZZZZZZZZZZZZZZZZZ9', '=ZZZZZZZZZZZZZZZZZZ9'],
+      ['="😀A1"&A0&A1', '="😀A1"&A0&A2'], ['=SUM(A0:A1)', '=SUM(A0:A2)'],
+      ['=A99', '=A99'], ['=A2', '=#REF!'], ['=A1', '=A2'],
+      ['=', '='], ['=A', '=A'], ['="A0"', '="A0"'], ['=#REF!+A1', '=#REF!+A2'],
+    ];
+    const authors = cases.map(([before]) => before);
+    const columns = [{id:'a',title:'A'}, ...authors.map((_,i)=>({id:'c'+i,title:'Formula'}))];
+    const row = {id:'old',cells:['7',...authors]};
+    const before = {columns,rows:[row]}, proposed = {columns,rows:[{id:'new',cells:[]},row]};
+    const edits = rebaseFormulaReferences(before,proposed);
+    const moved = [...row.cells];
+    for (const edit of edits) moved[edit.column] = edit.value;
+    expect(moved).toEqual(['7',...cases.map(([,after]) => after)]);
+    expect(evaluateFormula(moved[1],{getCellValue:()=>7},{bounds:{rows:2,columns:columns.length}}))
+      .toMatchObject({type:FormulaErrorType.REF});
+    const spans = formulaReferences('="😀A1"&A0&A1');
+    expect(spans.map(ref=>['="😀A1"&A0&A1'.slice(ref.start,ref.end),ref.start])).toEqual([['A1',11]]);
+    expect(() => rebaseFormulaReferences(before,{columns,rows:[row,row]})).toThrow('unique');
+    expect(() => rebaseFormulaReferences({...before,columns:[{id:'',title:''}]},proposed)).toThrow('nonempty');
+  });
+
+  it('counts the formula body consistently at default and configured limits', () => {
+    for (const maxLength of [4,8192,8200]) {
+      const limits = {maxLength};
+      const formulas = [maxLength-1,maxLength,maxLength+1].map(n=>'='+' '.repeat(n-2)+'A1');
+      const columns = ['a','b','c','d'].map(id=>({id,title:id}));
+      const row = {id:'old',cells:['7',...formulas]};
+      const before = {columns,rows:[row],calculation:{limits}};
+      const next = {...before,rows:[{id:'new',cells:[]},row]};
+      const changes = rebaseFormulaReferences(before,next);
+      expect(changes.map(e=>e.column)).toEqual([1,2]);
+      for (const [i,raw] of formulas.entries()) {
+        const source = changes.find(e=>e.column===i+1)?.value ?? raw;
+        const input = new FormulaComputeEngine({limits,bounds:{rows:2,columns:4}});
+        const [result] = input.recalculateAll([{row:1,col:0,value:7},{row:1,col:i+1,value:source}]);
+        if (i<2) {
+          expect(source).toBe(raw.slice(0,-1)+'2');
+          expect(result.value).toBe(7);
+        } else {
+          expect(source).toBe(raw);
+          expect(result.error).toEqual({type:'#NUM!',message:'Formula is too long'});
+        }
+      }
+    }
+  });
+
   it('rebases operand spans by identity and preserves new formulas, absolute markers and literals', () => {
     const columns = [{id:'a',title:'A'},{id:'b',title:'B'}];
     const rows = [{id:'part',cells:['1','2']},{id:'sum',cells:['=SUM($A$1:B1)&"A1"', '=A1']}];

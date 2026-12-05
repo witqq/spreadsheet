@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Swift Package Manager product `WitSpreadsheet` for iOS 16+, with a standalone SwiftUI view, embedded WebKit slots, offline XLSX import/export and a pure SwiftUI example.
 - Hosted spreadsheets with stable cell addresses, application-owned persistence, recoverable drafts, remote selections and the official `@witqq/spreadsheet-react/hosted` entry.
 - Public workbook calculation, reference spans and typed formula errors with configurable work, range and dependency limits.
-- Stable-ID formula rebasing for JavaScript and Swift writers, including structural edits performed outside the UI.
+- Stable-ID formula rebasing for JavaScript and Swift writers, including structural edits performed outside the UI. Invalid operands remain editable, and the scanner uses the same formula-body limit as the calculator.
 
 ### Changed
 

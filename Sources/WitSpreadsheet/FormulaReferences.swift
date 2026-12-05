@@ -13,7 +13,12 @@ private enum ReferenceRuntime {
     struct Layout: Encodable {
         let rows: [SpreadsheetRow]
         let columns: [SpreadsheetColumn]
-        init(_ snapshot: SpreadsheetSnapshot) { rows = snapshot.rows; columns = snapshot.columns }
+        let calculation: [String: SpreadsheetValue]?
+        init(_ snapshot: SpreadsheetSnapshot) {
+            rows = snapshot.rows
+            columns = snapshot.columns
+            calculation = snapshot.calculation?.filter { $0.key == "limits" }
+        }
         func object() throws -> Any {
             try JSONSerialization.jsonObject(with: JSONEncoder().encode(self))
         }

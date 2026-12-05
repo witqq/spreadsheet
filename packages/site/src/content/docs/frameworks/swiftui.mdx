@@ -37,6 +37,8 @@ When a command changes row or column order, build the new layout, call `try next
 
 Set `SpreadsheetConfiguration.editOnTap` to control single-tap editing. Updating the configuration applies the setting to the current table. A stationary long press on a row number opens its context menu. Long presses inside the editor keep the system text menu.
 
+The Swift writer forwards the snapshot's calculation limits to the shared scanner. A malformed cell operand such as `A0` stays editable in its original spelling. A formula whose body exceeds the source limit also keeps its original text. The surrounding layout change and other valid formulas can still be saved. A snapshot with invalid row or column IDs throws before any formula edit is applied.
+
 ## Finish or recover a cell edit
 
 - `flush()` waits for submitted commands and returns the open draft, including its original value. A pending failed command causes it to throw. Use this barrier before leaving the document when persistence is required.

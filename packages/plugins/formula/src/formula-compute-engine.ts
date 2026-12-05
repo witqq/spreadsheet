@@ -10,7 +10,7 @@
  */
 
 import { DependencyGraph, cellKey, parseCellKey, extractDependencies } from './dependency-graph';
-import { tokenize } from './tokenizer';
+import { formulaBody, tokenize } from './tokenizer';
 import { parse, type ASTNode } from './parser';
 import { evaluate } from './evaluator';
 import { FormulaError, FormulaErrorType } from './types';
@@ -80,7 +80,7 @@ export class FormulaComputeEngine {
     let ast: ASTNode;
     try {
       this.graph.removeDependencies(key,context.budget);
-      ast = parse(tokenize(source.slice(1),context.budget,context.numericReferences === 'arithmetic'),context.budget);
+      ast = parse(tokenize(formulaBody(source),context.budget,context.numericReferences === 'arithmetic'),context.budget);
       const deps = extractDependencies(ast,context);
       if (!this.graph.setDependencies(key,deps,context.budget)) {
         this.requiresRegistration = true;

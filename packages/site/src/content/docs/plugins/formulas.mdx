@@ -191,6 +191,10 @@ Each reference includes its original UTF-16 start and exclusive end offsets, sou
 
 For hosted snapshots, `rebaseFormulaReferences(previous, proposed)` returns edits with zero-based `row`, `column` and updated formula `value`. Apply these to the proposed layout before saving it. The helper moves references to surviving IDs, preserves absolute markers, and returns a reference error for a removed target. Newly entered formulas already use the proposed layout.
 
+The scanner and calculator measure `maxLength` on the expression after its optional leading `=`. Spans still refer to the full input string. Pass calculation limits as the second argument to `formulaReferences(source, limits)` when inspecting a source directly. Rebasing uses the previous snapshot's limits.
+
+A malformed operand such as `A0` keeps its spelling while valid operands elsewhere in the source can move. A source that exceeds its scanning budget is preserved verbatim so other formulas can still move. An out-of-sheet operand retains its spelling while it remains outside the sheet. If it would accidentally acquire a new target, the helper writes `#REF!`. Calculation applies the configured limits to the resulting text, including any longer coordinates. Missing or duplicate row and column IDs invalidate the layout and cause the structural operation to fail.
+
 The arithmetic policy accepts numeric zero, returns a value error for an empty or textual operand in arithmetic, and preserves text for string functions and comparisons. A decimal comma is recognized outside function calls. A resolver can return a `FormulaError` to propagate an unavailable source. Workbook results carry the error code and message. A quoted error code is ordinary text.
 
 The numeric arguments of `ABS` and `ROUND`, and the numeric character counts of `LEFT` and `RIGHT`, follow the same policy. For example, `ABS(A1)+5` returns 5 if A1 contains zero and a value error if A1 is empty.

@@ -69,9 +69,12 @@ export interface FormulaEvaluationOptions {
   numericReferences?: boolean | 'arithmetic';
 }
 
+export function isAddress(row: number, col: number): boolean {
+  return Number.isSafeInteger(row) && Number.isSafeInteger(col) && row >= 0 && col >= 0;
+}
+
 export function checkAddress(row: number, col: number, bounds?: FormulaEvaluationOptions['bounds']): void {
-  if (!Number.isSafeInteger(row) || !Number.isSafeInteger(col) || row < 0 || col < 0
-    || (bounds && (row >= bounds.rows || col >= bounds.columns)))
+  if (!isAddress(row,col) || (bounds && (row >= bounds.rows || col >= bounds.columns)))
     throw new FormulaError(FormulaErrorType.REF, 'Cell reference is outside the sheet');
 }
 

@@ -48,7 +48,7 @@ export { FormulaComputeEngine } from './formula-compute-engine';
 export type { ComputeResult, WorkerRequest, WorkerResponse } from './formula-compute-engine';
 export { FormulaWorkerBridge } from './formula-worker-bridge';
 
-import { tokenize } from './tokenizer';
+import { formulaBody, tokenize } from './tokenizer';
 import { parse } from './parser';
 import { evaluate } from './evaluator';
 import { FormulaError, FormulaErrorType, type FormulaResult, type CellValueResolver } from './types';
@@ -70,7 +70,7 @@ export function evaluateFormula(
   }
 
   // Strip leading '='
-  const expr = formula.startsWith('=') ? formula.slice(1) : formula;
+  const expr = formulaBody(formula);
   if (expr.trim() === '') {
     return new FormulaError(FormulaErrorType.VALUE, 'Empty expression');
   }

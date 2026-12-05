@@ -47,6 +47,11 @@ export function parseFormulaNumber(input: string): number | FormulaError | undef
 const TWO_CHAR_OPS = new Set(['<>', '<=', '>=']);
 const SINGLE_OPS = new Set(['+', '-', '*', '/', '^', '=', '<', '>', '&', '%']);
 const BOOLEANS = new Set(['TRUE', 'FALSE']);
+
+/** Source budgets count the expression; a leading formula marker is presentation syntax. */
+export function formulaBody(source: string): string {
+  return source.startsWith('=') ? source.slice(1) : source;
+}
 const ERROR_LITERALS = Object.values(FormulaErrorType);
 
 /**

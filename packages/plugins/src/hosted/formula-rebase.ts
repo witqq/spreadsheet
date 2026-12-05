@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 import { colIndexToLetter } from '../../formula/src/parser';
-import { formulaReferences, type FormulaReference } from '../../formula/src/references';
+import { scanFormulaReferences, type FormulaReference } from '../../formula/src/references';
+import { FormulaError } from '../../formula/src/types';
 import type { SpreadsheetSnapshot } from './types';
 
 export function indices(items: readonly { id: string }[]): Map<string, number> {
@@ -23,8 +24,13 @@ export function rebaseFormulaReferences(previous: SpreadsheetSnapshot, proposed:
   const oldRows = indices(previous.rows), oldColumns = indices(previous.columns);
   const newRows = indices(proposed.rows), newColumns = indices(proposed.columns);
   function operand(ref: FormulaReference): string | undefined {
-    const row = newRows.get(previous.rows[ref.row]?.id);
-    const col = newColumns.get(previous.columns[ref.col]?.id);
+    const priorRow = previous.rows[ref.row], priorColumn = previous.columns[ref.col];
+    if (!priorRow || !priorColumn) {
+      // Retain the author's out-of-sheet operand unless the edit would bind it to unrelated data.
+      return proposed.rows[ref.row] && proposed.columns[ref.col] ? undefined : ref.text;
+    }
+    const row = newRows.get(priorRow.id);
+    const col = newColumns.get(priorColumn.id);
     if (row === undefined || col === undefined) return undefined;
     if (row === ref.row && col === ref.col) return ref.text;
     return (ref.absoluteCol ? '$' : '') + colIndexToLetter(col) + (ref.absoluteRow ? '$' : '') + (row + 1);
@@ -38,7 +44,8 @@ export function rebaseFormulaReferences(previous: SpreadsheetSnapshot, proposed:
       const key = oldColumns.get(proposed.columns[column]?.id);
       if (key === undefined || previous.rows[prior].cells[key] !== source) continue;
       let end = 0, value = '';
-      const refs = formulaReferences(source);
+      const refs = scanFormulaReferences(source,previous.calculation?.limits);
+      if (refs instanceof FormulaError) continue;
       for (let i = 0; i < refs.length; i++) {
         const first = refs[i], next = refs[i+1];
         value += source.slice(end,first.start);

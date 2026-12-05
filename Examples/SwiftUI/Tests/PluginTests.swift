@@ -6,6 +6,24 @@ import WitSpreadsheet
 @testable import SpreadsheetExample
 
 @MainActor final class PluginTests: XCTestCase {
+    func testWriterKeepsInvalidSourcesAndMovesAFormulaAtTheConfiguredLengthLimit() async throws {
+        let doc = Document()
+        for limit in [8192,8200] {
+            let atLimit = "=" + String(repeating:" ",count:limit-2) + "A1"
+            let overLimit = atLimit + " "
+            let policy: [String:SpreadsheetValue]? = limit == 8192 ? nil :
+                ["limits":.object(["maxLength":.number(Double(limit))])]
+            doc.snapshot = SpreadsheetSnapshot(columns:["a","b","c","d","e"].map { .init(id:$0,title:$0) },
+                rows:[.init(id:"old",cells:["7","=A0",atLimit,overLimit,"=A1"])],calculation:policy)
+            try await doc.controller.onCommand(.insertRow(rowId:"old",position:.before),UUID())
+            XCTAssertEqual(doc.snapshot.rows.count,2)
+            XCTAssertEqual(doc.snapshot.rows[1].cells,["7","=A0",String(atLimit.dropLast()) + "2",overLimit,"=A2"])
+        }
+        var damaged = doc.snapshot
+        damaged.rows.append(damaged.rows[1])
+        XCTAssertThrowsError(try damaged.rebaseFormulaReferences(from:doc.snapshot))
+    }
+
     func testWriterMovesOperandsAcrossInsertAndDelete() async throws {
         let doc = Document()
         doc.snapshot = SpreadsheetSnapshot(columns:[.init(id:"a",title:"Price"),.init(id:"b",title:"Total")],

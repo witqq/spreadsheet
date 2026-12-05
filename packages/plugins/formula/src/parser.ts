@@ -118,7 +118,7 @@ export function colIndexToLetter(index: number): string {
   return result;
 }
 
-function parseCellRefString(ref: string): CellRefNode {
+export function parseCellRefString(ref: string): CellRefNode {
   const colMatch = ref.match(COL_RE);
   const rowMatch = ref.match(ROW_RE);
 
