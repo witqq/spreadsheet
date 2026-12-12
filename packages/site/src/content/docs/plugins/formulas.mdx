@@ -36,6 +36,8 @@ interface FormulaPluginOptions {
 }
 ```
 
+With a worker, the grid applies each returned result only while its formula is still the source of that cell. If you paste a range and replace one formula before the worker responds, the new input stays in place. The other formulas in the range still receive their results. Use `await formulaPlugin.recalculate()` to finish a full calculation before reading the results for export.
+
 ## Formula Syntax
 
 Formulas start with `=` and are entered in any cell:
@@ -138,14 +140,15 @@ Changing `A1` to `5` triggers: `B1` → `10`, then `C1` → `15`.
 ## Usage with React
 
 ```tsx
-import { Spreadsheet, SpreadsheetRef } from '@witqq/spreadsheet-react';
+import { useEffect, useRef } from 'react';
+import { Spreadsheet, type SpreadsheetRef, type ColumnDef } from '@witqq/spreadsheet-react';
 import { FormulaPlugin } from '@witqq/spreadsheet-plugins';
 
-interface Row {
+type Row = {
   price: number;
   quantity: number;
   total: string;
-}
+};
 
 const columns: ColumnDef[] = [
   { key: 'price', title: 'Price', width: 100, type: 'number' },
@@ -157,7 +160,9 @@ function App() {
   const ref = useRef<SpreadsheetRef>(null);
 
   useEffect(() => {
-    ref.current?.installPlugin(new FormulaPlugin());
+    const grid = ref.current;
+    grid?.installPlugin(new FormulaPlugin());
+    return () => grid?.removePlugin('formula');
   }, []);
 
   const data: Row[] = [

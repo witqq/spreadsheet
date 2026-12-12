@@ -2,7 +2,7 @@
 // Copyright (c) 2025 witqq contributors
 
 import type { SpreadsheetPlugin, PluginAPI, CellChangeEvent } from '@witqq/spreadsheet';
-import { BatchCellEditCommand } from '@witqq/spreadsheet';
+import { BatchCellEditCommand, cellInput } from '@witqq/spreadsheet';
 import { literalCellText } from './tokenizer';
 import { FormulaWorkerBridge } from './formula-worker-bridge';
 import { FormulaComputeEngine, type ComputeResult, type FormulaCalculationSettings } from './formula-compute-engine';
@@ -134,8 +134,13 @@ export class FormulaPlugin implements SpreadsheetPlugin {
     const engine=this.api?.engine;
     if (!engine || !results.length) return;
     const store=engine.getCellStore();
-    for (const {row,col,value,formula} of results)
-      store.set(row,col,{...store.get(row,col),value,formula,literalSource:undefined,type:'formula'});
+    for (const {row,col,value,formula} of results) {
+      const current = store.get(row,col);
+      // Partial replies contain only dependents. Keep unrelated results of
+      // an earlier recalculation, but never restore a replaced source.
+      if (this.bridge && cellInput(current) !== formula) continue;
+      store.set(row,col,{...current,value,formula,literalSource:undefined,type:'formula'});
+    }
     engine.getDirtyTracker()?.markDirty('cell-update');
     engine.requestRender();
   }

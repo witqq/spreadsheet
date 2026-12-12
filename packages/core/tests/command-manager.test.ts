@@ -41,12 +41,15 @@ describe('CommandManager', () => {
     });
 
     it('clears redo stack on new execute', () => {
-      const mgr = new CommandManager();
+      const observed: boolean[] = [];
+      const mgr = new CommandManager({onAfterExecute:()=>{observed.push(mgr.canRedo());}});
       mgr.execute(new TestCommand());
       mgr.undo();
       expect(mgr.canRedo()).toBe(true);
 
+      mgr.subscribe(()=>observed.push(mgr.canRedo()));
       mgr.execute(new TestCommand());
+      expect(observed).toEqual([false,false,false]);
       expect(mgr.canRedo()).toBe(false);
       expect(mgr.redoCount).toBe(0);
     });

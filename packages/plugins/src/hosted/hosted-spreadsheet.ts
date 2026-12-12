@@ -98,9 +98,23 @@ interface CellWrite {
   confirmed: string;
 }
 
+interface ResizeMove {
+  grid: SpreadsheetEngine;
+  columnId: string;
+  entry: ResizeColumnCommand;
+  direction: 'execute'|'undo'|'redo';
+}
+
+interface ViewIntent {
+  apply: ViewChange;
+  base: SpreadsheetViewSettings;
+  resize?: ResizeMove;
+}
+
 interface WriteBatch {
   grid: SpreadsheetEngine;
   entry?: Command;
+  direction: 'execute'|'undo'|'redo';
   edits: CellWrite[];
   rebuild: boolean;
 }
@@ -129,8 +143,8 @@ export class HostedSpreadsheet {
   private cellDelivery?: Promise<boolean>;
   // The host persists complete views. Only materialize a dependent command
   // after its predecessor settles, so a failed sort cannot hitch a ride on a filter.
-  private readonly viewChanges: ViewChange[] = [];
-  private readonly viewIntents = new WeakMap<SpreadsheetCommand,ViewChange>();
+  private readonly viewChanges: ViewIntent[] = [];
+  private readonly viewIntents = new WeakMap<SpreadsheetCommand,ViewIntent>();
   private viewDelivery?: string;
   private acceptedView?: SpreadsheetViewSettings;
   private readonly failed = new Map<string,{entry:Command;direction:'undo'|'redo'}|undefined>();
@@ -240,11 +254,20 @@ export class HostedSpreadsheet {
     const failed = this.failed.get(id);
     if (command.type === 'setView') {
       if (this.viewDelivery) return Promise.resolve(false);
-      const base = this.acceptedView ?? this.snapshot.view ?? {};
+      const base = this.confirmedView;
       const change = this.viewIntents.get(command);
       // Reusing an operation ID requires exactly the original payload. A
       // newer setting owned by another user must survive this retry too.
-      if (!change || viewPayload(change(base)) !== viewPayload(command.view)) return Promise.resolve(false);
+      if (!change || viewPayload(change.base) !== viewPayload(base) ||
+          viewPayload(change.apply(base)) !== viewPayload(command.view)) return Promise.resolve(false);
+      if (change.resize) {
+        if (change.resize.grid !== this.grid) return Promise.resolve(false);
+        const {entry,direction} = change.resize;
+        const manager = this.grid.getCommandManager();
+        if (direction === 'execute') manager.recordApplied(entry,true);
+        else if (!manager.resumeMove(entry,direction)) return Promise.resolve(false);
+        manager.hold(entry,direction);
+      }
       this.viewChanges.push(change);
       this.viewDelivery = id;
       this.failed.delete(id);
@@ -306,8 +329,14 @@ export class HostedSpreadsheet {
   discardCommand(id: string): boolean {
     const command = this.pending.get(id);
     if (!command || this.inFlight.has(id)) return false;
-    if (!this.failed.delete(id)) this.finishDelivery(command,id,true);
-    return this.pending.delete(id);
+    this.pending.delete(id);
+    if (!this.failed.delete(id)) {
+      // onPending can cancel a write while the engine is still publishing
+      // that gesture to history, formula and tracking subscribers. Withdraw
+      // delivery immediately, then roll back after those observers finish.
+      queueMicrotask(() => this.finishDelivery(command,id,true));
+    }
+    return true;
   }
 
   private startBatch(id: string, command: Extract<SpreadsheetCommand,{type:'setCells'}>, entry?: Command, direction: 'execute'|'undo'|'redo' = 'execute'): void {
@@ -335,10 +364,10 @@ export class HostedSpreadsheet {
         row:this.rowIndices.get(edit.rowId)!, col:this.columnIndices.get(edit.columnId)!,
         oldValue:edit.before, newValue:engineValue(edit.value),
       })));
-      manager.recordApplied(entry);
+      manager.recordApplied(entry,true);
     }
     if (entry) manager.hold(entry,direction);
-    this.batches.set(id,{grid:this.grid,entry,edits,rebuild:false});
+    this.batches.set(id,{grid:this.grid,entry,direction,edits,rebuild:false});
   }
 
   private invalidateHistory(cells: Set<string>): void {
@@ -350,20 +379,58 @@ export class HostedSpreadsheet {
       command.affectedCells.some(({row,col})=>cells.has(row+':'+col)));
   }
 
-  private finishDelivery(command: SpreadsheetCommand, id: string, rollback: boolean): void {
-    if (command.type === 'setView' && this.viewDelivery === id) {
-      this.viewDelivery = undefined;
-      const change = this.viewChanges.shift()!;
-      if (!this.disposed && this.options.editable) {
-        // The host may have confirmed the gesture alongside changes from a
-        // collaborator. Carry forward only our intent on that latest base.
-        const latest = this.acceptedView ?? this.snapshot.view ?? {};
-        if (!rollback) this.acceptedView = change(latest);
-        const base = this.acceptedView ?? latest;
-        if (rollback) this.refreshView(base);
-        this.sendNextView(base);
-      }
+  private get confirmedView(): SpreadsheetViewSettings {
+    return this.acceptedView ?? this.snapshot.view ?? {};
+  }
+
+  // A queued gesture can hide a remote width from the layout. Compare the
+  // confirmed settings, including when a filter or sort was in flight.
+  private reconcileWidths(expected: SpreadsheetViewSettings, actual: SpreadsheetViewSettings): Set<string> {
+    const changed = new Set<string>();
+    if (expected.widths === actual.widths) return changed;
+    const before = new Map(expected.widths?.map(item=>[item.columnId,item.pixels]));
+    for (const {columnId,pixels} of actual.widths ?? []) {
+      if (before.get(columnId) !== pixels) changed.add(columnId);
+      before.delete(columnId);
     }
+    for (const id of before.keys()) changed.add(id);
+    if (!changed.size) return changed;
+
+    // Discard obsolete history moves. A new drag still has a valid target,
+    // and acquires its actual starting width when it reaches the writer.
+    const queued = new Set<ResizeColumnCommand>();
+    for (let i=this.viewChanges.length-1;i>=0;i--) {
+      const resize = this.viewChanges[i].resize;
+      if (!resize || !changed.has(resize.columnId)) continue;
+      if (resize.direction === 'execute') queued.add(resize.entry);
+      else this.viewChanges.splice(i,1);
+    }
+    this.grid.getCommandManager().discardWhere(cmd => cmd instanceof ResizeColumnCommand &&
+      changed.has(this.snapshot.columns[cmd.colIndex].id) && !queued.has(cmd));
+    return changed;
+  }
+
+  private finishView(command: Extract<SpreadsheetCommand,{type:'setView'}>, rollback: boolean): void {
+    const {apply,resize,base:sentFrom} = this.viewChanges.shift()!;
+    // Keep the delivery reserved while release() can synchronously initiate
+    // a deferred undo. Only the outer transition may start the next write.
+    const latest = this.confirmedView;
+    if (!rollback) this.acceptedView = viewChange(sentFrom,latest)(apply(latest));
+    const base = this.confirmedView;
+    const changed = this.reconcileWidths(rollback ? sentFrom : command.view,base);
+    if (rollback || viewPayload(this.projectView(base)) !== viewPayload(this.view)) this.refreshView(base);
+    if (resize?.grid === this.grid) {
+      const manager = this.grid.getCommandManager();
+      if (rollback && !changed.has(resize.columnId)) manager.reject(resize.entry);
+      else manager.release(resize.entry);
+    }
+    this.viewDelivery = undefined;
+    this.sendNextView();
+  }
+
+  private finishDelivery(command: SpreadsheetCommand, id: string, rollback: boolean): void {
+    if (command.type === 'setView' && this.viewDelivery === id && !this.disposed && this.options.editable)
+      this.finishView(command,rollback);
     if (command.type !== 'setCells') return;
     const batch = this.batches.get(id);
     if (!batch) return;
@@ -373,8 +440,11 @@ export class HostedSpreadsheet {
     const edits = [];
     const manager = this.grid.getCommandManager();
     if (rollback && batch.entry) {
-      const direction = manager.reject(batch.entry);
-      if (direction && this.failed.has(id)) this.failed.set(id,{entry:batch.entry,direction});
+      manager.reject(batch.entry);
+      // Rebuilding a grid or retiring a branch can remove the entry. A
+      // rejected history move must still pass resumeMove on every retry.
+      if (batch.direction !== 'execute' && this.failed.has(id))
+        this.failed.set(id,{entry:batch.entry,direction:batch.direction});
     }
     for (const edit of batch.edits) {
       const queue = this.optimisticCells.get(edit.key)!;
@@ -734,7 +804,7 @@ export class HostedSpreadsheet {
       this.installFormulas();
     }
     if (viewChanged || (ordered && (changed || inputsChanged || previous.calculation !== next.calculation))) {
-      if (widthsChanged) this.restoreWidths();
+      if (widthsChanged) this.restoreWidths(!settled);
       for (const cell of previous.view?.decorators ?? []) {
         const r = this.rowIndices.get(cell.rowId),
           c = this.columnIndices.get(cell.columnId);
@@ -844,6 +914,14 @@ export class HostedSpreadsheet {
   private observe(): void {
     const grid = this.grid;
     grid.getCommandManager().subscribe((cmd, direction) => {
+      if (cmd instanceof ResizeColumnCommand) {
+        const columnId = this.snapshot.columns[cmd.colIndex]?.id;
+        if (!columnId) return;
+        const pixels = direction === 'undo' ? cmd.oldWidth : cmd.newWidth;
+        const widths = (this.view.widths ?? []).filter(w=>w.columnId !== columnId);
+        this.changeView({...this.view,widths:[...widths,{columnId,pixels}]},{grid,columnId,entry:cmd,direction});
+        return;
+      }
       if (!(cmd instanceof CellEditCommand || cmd instanceof BatchCellEditCommand)) return;
       const edits = cmd.affectedCells.flatMap(({ row, col, oldValue, newValue }) => {
         const address = this.address(row, col);
@@ -863,12 +941,6 @@ export class HostedSpreadsheet {
       this.remapSelection();
       const sort = sortColumns.map(({col,direction})=>({columnId:this.snapshot.columns[col].id,direction}));
       this.changeView({...this.view,sort});
-    });
-    grid.on('columnResizeEnd', ({ colIndex, newWidth }) => {
-      const columnId = this.snapshot.columns[colIndex]?.id;
-      if (!columnId) return;
-      const widths = (this.view.widths ?? []).filter(w=>w.columnId !== columnId);
-      this.changeView({...this.view,widths:[...widths,{columnId,pixels:newWidth}]});
     });
     grid.on('filterChange', () => {
       if (this.applying) return;
@@ -896,13 +968,16 @@ export class HostedSpreadsheet {
   }
 
   private projectView(base: SpreadsheetViewSettings): SpreadsheetViewSettings {
-    return this.viewChanges.reduce((view,change)=>change(view),base);
+    return this.viewChanges.reduce((view,change)=>change.apply(view),base);
   }
 
-  private restoreWidths(): void {
-    this.grid.getCommandManager().discardWhere(cmd => cmd instanceof ResizeColumnCommand);
-    this.grid.applyColumnWidths(new Map(this.snapshot.columns.map((_,col) =>
-      [col,this.prepared.widths.get(col) ?? this.options.defaultColumnWidth ?? 128])));
+  private restoreWidths(external = true): void {
+    const widths = new Map(this.snapshot.columns.map((_,col) =>
+      [col,this.prepared.widths.get(col) ?? this.options.defaultColumnWidth ?? 128]));
+    const layout = this.grid.getLayoutEngine();
+    if (external) this.grid.getCommandManager().discardWhere(cmd => cmd instanceof ResizeColumnCommand &&
+      layout?.getColumnWidth(cmd.colIndex) !== widths.get(cmd.colIndex));
+    this.grid.applyColumnWidths(widths);
   }
 
   private refreshView(base: SpreadsheetViewSettings): void {
@@ -911,19 +986,35 @@ export class HostedSpreadsheet {
     this.updateCells(this.snapshot,new Map(),view);
   }
 
-  private sendNextView(base: SpreadsheetViewSettings): void {
+  private sendNextView(): void {
     const change = this.viewChanges[0];
-    if (change && !this.viewDelivery) this.send({type:'setView',view:change(base)});
+    if (!change || this.viewDelivery) return;
+    const base = this.confirmedView;
+    change.base = base;
+    const resize = change.resize;
+    if (resize?.grid === this.grid && resize.direction === 'execute') {
+      const columnId = this.snapshot.columns[resize.entry.colIndex].id;
+      const before = base.widths?.find(item=>item.columnId===columnId)?.pixels ?? this.options.defaultColumnWidth ?? 128;
+      if (before !== resize.entry.oldWidth) {
+        const manager = this.grid.getCommandManager();
+        const rebased = resize.entry.withPreviousWidth(before);
+        manager.hold(rebased);
+        manager.release(resize.entry,rebased);
+        resize.entry = rebased;
+      }
+    }
+    this.send({type:'setView',view:change.apply(base)});
   }
 
-  private changeView(next: SpreadsheetViewSettings): void {
+  private changeView(next: SpreadsheetViewSettings, resize?: ResizeMove): void {
     const base = this.view;
     const change = viewChange(base,next);
     this.view = change(base);
     this.prepared = prepareSnapshot({...this.snapshot,view:this.view},this.options.resolveImage);
     if (!this.options.editable || this.applying || this.loading || this.disposed) return;
-    this.viewChanges.push(change);
-    this.sendNextView(base);
+    if (resize) this.grid.getCommandManager().hold(resize.entry,resize.direction);
+    this.viewChanges.push({apply:change,resize,base});
+    this.sendNextView();
   }
 
   private menuItems(): ContextMenuItem[] {

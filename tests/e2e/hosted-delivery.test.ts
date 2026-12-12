@@ -764,22 +764,399 @@ test('a data update during sorting leaves the confirmed order applied to the new
   });
 });
 
-test('a confirmed snapshot without widths restores the default and removes obsolete resize history', async ({ page }) => {
+test('dependent undo waits for acceptance and stops after a refused move', async ({page}) => {
+  await enter(page,'9');
+  await accept(page,0);
+  await show(page,'9');
+  await enter(page,'7');
+  await accept(page,1);
+  await show(page,'7');
+  const grid=page.getByRole('grid');
+  await grid.press('Control+z');
+  await grid.press('Control+z');
+  await rejectAndDiscard(page,2);
+  expect(await page.evaluate(()=>window.commands)).toEqual(['9','7','9'].map(edit));
+  await expectSource(page,'7');
+  await grid.press('Control+z');
+  await grid.press('Control+z');
+  await accept(page,3);
+  expect(await page.evaluate(()=>window.commands)).toEqual(['9','7','9','9','2'].map(edit));
+  await accept(page,4);
+  await show(page,'2');
+  await grid.press('Control+y');
+  await grid.press('Control+y');
+  await accept(page,5);
+  await accept(page,6);
+  expect(await page.evaluate(()=>window.commands.slice(-2))).toEqual(['9','7'].map(edit));
+  await show(page,'7');
+  await expectSource(page,'7');
+});
+
+async function dragWidth(page:Page, from:number, to:number) {
   const { x, y, width } = await page.evaluate(() => {
     const engine = window.sheet.engine;
     const box = engine.getScrollContainer()!.getBoundingClientRect();
     const rect = engine.getLayoutEngine()!.getCellRect(0, 0);
     return { x: box.left + rect.x + rect.width, y: box.top + rect.y / 2, width: rect.width };
   });
-  expect(width).toBe(128);
+  expect(width).toBe(from);
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(x + 32, y, { steps: 4 });
+  await page.mouse.move(x + to - from, y, { steps: 4 });
   await page.mouse.up();
+}
+
+async function resize(page:Page) {
+  await dragWidth(page,128,160);
   expect(await page.evaluate(() => window.commands)).toEqual([
     { type: 'setView', view: { widths: [{ columnId: 'a', pixels: 160 }] } },
   ]);
   await accept(page, 0);
+}
+
+test('a refused resize undo restores the accepted width and can be retried', async ({page}) => {
+  await resize(page);
+  await show(page,'2','1',{widths:[{columnId:'a',pixels:160}]});
+  const grid=page.getByRole('grid');
+  await grid.press('Control+z');
+  await reject(page,1);
+  expect(await page.evaluate(()=>window.sheet.engine.getLayoutEngine()!.getColumnWidth(0))).toBe(160);
+  const retry=page.evaluate(()=>window.sheet.retryCommand(window.ids[1]));
+  await expect.poll(()=>page.evaluate(()=>window.ids.length)).toBe(3);
+  expect(await page.evaluate(()=>window.ids[1]===window.ids[2])).toBe(true);
+  await accept(page,2);
+  expect(await retry).toBe(true);
+  await show(page,'2','1',{widths:[{columnId:'a',pixels:128}]});
+  await grid.press('Control+y');
+  expect(await page.evaluate(()=>window.commands.at(-1))).toEqual({type:'setView',view:{widths:[{columnId:'a',pixels:160}]}});
+  await accept(page,3);
+});
+
+test('queued resize gestures skip a refused width when undoing the accepted one', async ({page}) => {
+  await dragWidth(page,128,160);
+  await dragWidth(page,160,190);
+  await rejectAndDiscard(page);
+  expect(await page.evaluate(()=>window.commands.at(-1))).toEqual({type:'setView',view:{widths:[{columnId:'a',pixels:190}]}});
+  await accept(page,1);
+  await show(page,'2','1',{widths:[{columnId:'a',pixels:190}]});
+  await page.getByRole('grid').press('Control+z');
+  expect(await page.evaluate(()=>window.commands.at(-1))).toEqual({type:'setView',view:{widths:[{columnId:'a',pixels:128}]}});
+  await accept(page,2);
+});
+
+const widthView = (pixels:number)=>({widths:[{columnId:'a',pixels}]});
+
+for (const outcome of ['accept','reject undo','retry'] as const) {
+  test(`newer width survives ${outcome} and a subsequent filter`, async ({page})=>{
+    await dragWidth(page,128,160);
+    const undoing = outcome==='reject undo';
+    if (undoing) {
+      await accept(page,0);
+      await show(page,'2','1',widthView(160));
+      await page.getByRole('grid').press('Control+z');
+    }
+    if (outcome==='retry') await reject(page,0);
+    await show(page,'2','1',widthView(210));
+    if (outcome==='accept') await accept(page,0);
+    if (undoing) await rejectAndDiscard(page,1);
+    if (outcome==='retry') {
+      expect(await page.evaluate(async()=>{
+        window.deliveries=undefined;
+        const id=window.ids[0];
+        return [await window.sheet.retryCommand(id),window.sheet.discardCommand(id)];
+      })).toEqual([false,true]);
+    }
+    await page.getByRole('grid').press('Control+z');
+    expect(await page.evaluate(()=>window.commands.length)).toBe(undoing?2:1);
+    expect(await page.evaluate(()=>window.sheet.engine.getLayoutEngine()!.getColumnWidth(0))).toBe(210);
+    await page.evaluate(()=>window.sheet.engine.setColumnFilter(0,[{col:0,operator:'contains',value:'2'}]));
+    expect(await page.evaluate(()=>window.commands.at(-1))).toEqual({type:'setView',view:{...widthView(210),...filter('2')}});
+    if (outcome!=='retry') await accept(page,undoing?2:1);
+    await expectExportedWidth(page,210);
+  });
+}
+
+test('rebuilding the grid invalidates a refused resize undo', async ({page})=>{
+  await resize(page);
+  await show(page,'2','1',widthView(160));
+  await page.getByRole('grid').press('Control+z');
+  await reject(page,1);
+  const retry=await page.evaluate(async view=>{
+    window.sheet.applySnapshot({columns:[{id:'a',title:'Renamed'}],rows:[{id:'first',cells:['2']},{id:'second',cells:['1']}],view});
+    window.deliveries=undefined;
+    return window.sheet.retryCommand(window.ids[1]);
+  },widthView(160));
+  expect(retry).toBe(false);
+  expect(await page.evaluate(()=>window.commands.length)).toBe(2);
+});
+
+test('removing earlier width history keeps a refused undo below the later accepted edit',async({page})=>{
+  await resize(page);
+  await show(page,'2','1',widthView(160));
+  await enter(page,'9');
+  await accept(page,1);
+  await show(page,'9','1',widthView(160));
+  await page.getByRole('grid').press('Control+z');
+  await show(page,'9','1',widthView(210));
+  await enter(page,'5',second);
+  await rejectAndDiscard(page,2);
+  await accept(page,3);
+  await show(page,'9','5',widthView(210));
+  await page.getByRole('grid').press('Control+z');
+  expect(await page.evaluate(()=>window.commands.at(-1))).toEqual(write(second,'1'));
+  await accept(page,4);
+});
+
+test('deferred width undo keeps the preceding queued filter after both are accepted',async({page})=>{
+  await dragWidth(page,128,160);
+  await page.evaluate(()=>window.sheet.engine.setColumnFilter(0,[{col:0,operator:'contains',value:'2'}]));
+  await page.getByRole('grid').press('Control+z');
+  await accept(page,0);
+  expect(await page.evaluate(()=>window.commands.at(-1))).toEqual({type:'setView',view:{...widthView(160),...filter('2')}});
+  await accept(page,1);
+  expect(await page.evaluate(()=>window.commands.at(-1))).toEqual({type:'setView',view:{...widthView(128),...filter('2')}});
+  await accept(page,2);
+  expect(await visibleA(page)).toEqual(['2']);
+});
+
+for(const gesture of ['undo','drag'] as const) test(`newer width replaces history hidden by queued ${gesture}`,async({page})=>{
+  await resize(page);
+  await show(page,'2','1',widthView(160));
+  await page.evaluate(()=>window.sheet.engine.setColumnFilter(0,[{col:0,operator:'contains',value:'2'}]));
+  const grid=page.getByRole('grid');
+  if (gesture==='undo') await grid.press('Control+z');
+  else await dragWidth(page,160,190);
+  const peer={...widthView(210),...filter('2')};
+  await show(page,'2','1',peer);
+  await accept(page,1);
+  if (gesture==='drag') {
+    expect(await page.evaluate(()=>window.commands.at(-1))).toEqual({type:'setView',view:{...widthView(190),...filter('2')}});
+    await accept(page,2);
+    await grid.press('Control+z');
+    expect(await page.evaluate(()=>window.commands.at(-1))).toEqual({type:'setView',view:peer});
+    await accept(page,3);
+  }
+  await grid.press('Control+z');
+  expect(await page.evaluate(()=>window.commands.length)).toBe(gesture==='undo'?2:4);
+  expect(await page.evaluate(()=>window.sheet.engine.getLayoutEngine()!.getColumnWidth(0))).toBe(210);
+});
+
+test('retry of an older refused undo respects the newer pending move',async({page})=>{
+  const grid=page.getByRole('grid');
+  await enter(page,'9');
+  await accept(page,0);
+  await show(page,'9');
+  await grid.press('Control+z');
+  await reject(page,1);
+  await enter(page,'7');
+  await accept(page,2);
+  await show(page,'7');
+  await grid.press('Control+z');
+  const blocked=page.evaluate(()=>window.sheet.retryCommand(window.ids[1]));
+  expect(await page.evaluate(()=>{
+    const manager=window.sheet.engine.getCommandManager();
+    return [manager.undoCount,manager.redoCount,window.sheet.pendingCommands.has(window.ids[1])];
+  })).toEqual([1,1,true]);
+  expect(await blocked).toBe(false);
+  await rejectAndDiscard(page,3);
+  expect(await page.evaluate(()=>window.commands)).toEqual(['9','2','7','9'].map(edit));
+  expect(await page.evaluate(()=>window.sheet.retryCommand(window.ids[1]))).toBe(false);
+  await grid.press('Control+z');
+  await accept(page,4);
+  await show(page,'9');
+  const retry=page.evaluate(()=>window.sheet.retryCommand(window.ids[1]));
+  await expect.poll(()=>page.evaluate(()=>window.commands.length)).toBe(6);
+  expect(await page.evaluate(()=>window.ids[5]===window.ids[1])).toBe(true);
+  await accept(page,5);
+  expect(await retry).toBe(true);
+  await show(page,'2');
+  await grid.press('Control+y');
+  await accept(page,6);
+  await grid.press('Control+y');
+  await accept(page,7);
+  expect(await page.evaluate(()=>window.commands.slice(-2))).toEqual(['9','7'].map(edit));
+});
+
+test('a refused resize cannot hide an outstanding cell undo from a second undo',async({page})=>{
+  await enter(page,'9');
+  await accept(page,0);
+  await show(page,'9');
+  await enter(page,'7');
+  await accept(page,1);
+  await show(page,'7');
+  const grid=page.getByRole('grid');
+  await grid.press('Control+z');
+  await dragWidth(page,128,160);
+  await rejectAndDiscard(page,3);
+  await grid.press('Control+z');
+  await rejectAndDiscard(page,2);
+  expect(await page.evaluate(()=>window.commands.slice(4))).toEqual([]);
+  await expectSource(page,'7');
+  await grid.press('Control+z');
+  expect(await page.evaluate(()=>window.commands.at(-1))).toEqual(edit('9'));
+  await accept(page,4);
+  await show(page,'9');
+  await grid.press('Control+y');
+  expect(await page.evaluate(()=>window.commands.at(-1))).toEqual(edit('7'));
+  await accept(page,5);
+});
+
+for (const timing of ['before','after'] as const) test(`a refused drag preserves redo accepted ${timing} the drag`,async({page})=>{
+  await enter(page,'7');
+  await accept(page,0);
+  await show(page,'7');
+  const grid=page.getByRole('grid');
+  await grid.press('Control+z');
+  if (timing==='before') await accept(page,1);
+  await dragWidth(page,128,160);
+  if (timing==='after') await accept(page,1);
+  await rejectAndDiscard(page,2);
+  await show(page,'2');
+  await grid.press('Control+y');
+  expect(await page.evaluate(()=>window.commands.at(-1))).toEqual(edit('7'));
+  await accept(page,3);
+  await expectSource(page,'7');
+});
+
+test('accepting a new drag retires redo but cannot unblock the outstanding undo',async({page})=>{
+  await enter(page,'9');
+  await accept(page,0);
+  await show(page,'9');
+  await enter(page,'7');
+  await accept(page,1);
+  await show(page,'7');
+  const grid=page.getByRole('grid');
+  await grid.press('Control+z');
+  await dragWidth(page,128,160);
+  await accept(page,3);
+  await show(page,'7','1',widthView(210));
+  await grid.press('Control+z');
+  await rejectAndDiscard(page,2);
+  expect(await page.evaluate(()=>window.commands.slice(4))).toEqual([]);
+  await expectSource(page,'7');
+});
+
+test('an accepted drag can be undone after the preceding undo leaves the redo stack',async({page})=>{
+  await enter(page,'7');
+  await accept(page,0);
+  await show(page,'7');
+  const grid=page.getByRole('grid');
+  await grid.press('Control+z');
+  await dragWidth(page,128,160);
+  await accept(page,2);
+  await grid.press('Control+z');
+  await accept(page,1);
+  expect(await page.evaluate(()=>window.commands.slice(3))).toEqual([{type:'setView',view:widthView(128)}]);
+  await accept(page,3);
+  await grid.press('Control+y');
+  expect(await page.evaluate(()=>window.commands.at(-1))).toEqual({type:'setView',view:widthView(160)});
+  await accept(page,4);
+  expect(await page.evaluate(()=>window.sheet.engine.getCommandManager().canRedo())).toBe(false);
+});
+
+for (const cause of ['another accepted edit','grid replacement'] as const) test(`retired redo cannot retry as a new edit after ${cause}`,async({page})=>{
+  await enter(page,'7');
+  await accept(page,0);
+  await show(page,'7');
+  const grid=page.getByRole('grid');
+  await grid.press('Control+z');
+  await accept(page,1);
+  await show(page,'2');
+  await grid.press('Control+y');
+  if (cause==='another accepted edit') {
+    await dragWidth(page,128,160);
+    await accept(page,3);
+  } else {
+    await page.evaluate(()=>window.sheet.applySnapshot({columns:[{id:'a',title:'New'}],rows:[{id:'first',cells:['2']},{id:'second',cells:['1']}]}));
+  }
+  await reject(page,2);
+  await show(page,'11','1',widthView(160));
+  expect(await page.evaluate(async()=>{
+    window.deliveries=undefined;
+    const id=window.ids[2];
+    return {accepted:await window.sheet.retryCommand(id),discarded:window.sheet.discardCommand(id)};
+  })).toEqual({accepted:false,discarded:true});
+  await expectSource(page,'11');
+});
+
+async function discardDuringNotification(page:Page, kind:'setCells'|'setView') {
+  await page.evaluate(kind=>{
+    const Grid=window.sheet.constructor as typeof import('../../packages/plugins/src/index').HostedSpreadsheet;
+    window.sheet.destroy();
+    window.sheet=new Grid(document.querySelector('main')!,{
+      editable:true,
+      snapshot:{columns:[{id:'a',title:'A'}],rows:[{id:'first',cells:['2']},{id:'second',cells:['1']}]},
+      onPending(command,id) {
+        if (command.type===kind && !window.sheet.discardCommand(id)) throw new Error('Unsent discard failed');
+      },
+      onCommand(command){window.commands.push(command);}
+    });
+  },kind);
+}
+
+test('discarding the formula in onPending restores the source and workbook',async({page})=>{
+  await discardDuringNotification(page,'setCells');
+  await enter(page,'=4+5');
+  await page.evaluate(()=>window.sheet.flush());
+  expect(await page.evaluate(()=>window.commands)).toEqual([]);
+  await expectSource(page,'2');
+  const exported=await page.evaluate(async()=>{
+    await window.sheet.importExcel(await window.sheet.exportExcel());
+    return window.commands.at(-1);
+  });
+  expect(exported).toMatchObject({type:'replaceTable',snapshot:{rows:[{cells:['2']},{cells:['1']}]}});
+});
+
+test('discarding a drag in onPending leaves confirmed redo available',async({page})=>{
+  await discardDuringNotification(page,'setView');
+  await enter(page,'7');
+  await page.evaluate(()=>window.sheet.flush());
+  await show(page,'7');
+  const grid=page.getByRole('grid');
+  await grid.press('Control+z');
+  await page.evaluate(()=>window.sheet.flush());
+  await show(page,'2');
+  await dragWidth(page,128,160);
+  await page.evaluate(()=>window.sheet.flush());
+  expect(await page.evaluate(()=>window.sheet.engine.getLayoutEngine()!.getColumnWidth(0))).toBe(128);
+  await grid.press('Control+y');
+  await page.evaluate(()=>window.sheet.flush());
+  expect(await page.evaluate(()=>window.commands)).toEqual(['7','2','7'].map(edit));
+  await expectSource(page,'7');
+});
+
+test('width history reaches the writer, filters and exported workbook', async ({page}) => {
+  await resize(page);
+  const width=widthView;
+  await show(page,'2','1',width(160));
+  const grid=page.getByRole('grid');
+  for(const [index,pixels] of [128,160,128].entries()){
+    await grid.press(pixels===128?'Control+z':'Control+y');
+    expect(await page.evaluate(()=>window.commands.at(-1))).toEqual({type:'setView',view:width(pixels)});
+    await accept(page,index+1);
+    await show(page,'2','1',width(pixels));
+    expect(await page.evaluate(()=>window.sheet.engine.getLayoutEngine()!.getColumnWidth(0))).toBe(pixels);
+  }
+  await page.evaluate(()=>window.sheet.engine.setColumnFilter(0,[{col:0,operator:'contains',value:'2'}]));
+  const view={...width(128),...filter('2')};
+  expect(await page.evaluate(()=>window.commands.at(-1))).toEqual({type:'setView',view});
+  await accept(page,4);
+  await show(page,'2','1',view);
+  await page.locator('main').screenshot({path:test.info().outputPath('undo-width.png')});
+  await expectExportedWidth(page,128);
+});
+
+async function expectExportedWidth(page: Page, pixels:number) {
+  const exported=await page.evaluate(async()=>{
+    window.deliveries=undefined;
+    await window.sheet.importExcel(await window.sheet.exportExcel());
+    return window.commands.at(-1);
+  });
+  expect(exported).toMatchObject({type:'replaceTable',snapshot:{view:{widths:[{pixels}]}}});
+}
+
+test('a confirmed snapshot without widths restores the default and removes obsolete resize history', async ({ page }) => {
+  await resize(page);
   await show(page);
   expect(await page.evaluate(() => ({
     width: window.sheet.engine.getLayoutEngine()!.getColumnWidth(0),

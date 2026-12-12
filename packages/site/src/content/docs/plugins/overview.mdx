@@ -135,6 +135,10 @@ The grid delivers `setCells` batches in order. Each `setView` carries a complete
 
 To submit an open draft before leaving, check that `sheet.commitEditing()` returns `true`. Use `await sheet.flush()` to wait for scheduled writes and dependent commands. This leaves any open editor untouched and rejects if commands still require acknowledgement. Call `sheet.destroy()` when removing the grid.
 
+Undoing or redoing a column resize sends a `setView` command just like dragging the column boundary. Persist that view along with the rest of the document. When a later confirmed width supersedes a local one, the grid removes stale resize history for that column. A filter queued behind the resize keeps the confirmed width.
+
+If you press Undo twice before the writer answers the first request, the second move waits. It runs only if the writer accepts the first move and the same history entry is still next. After a refusal, resolve or discard the failed request before trying again.
+
 ### Recover from a failed write
 
 The grid rolls back a rejected edit or view change, calls `onCommandError(error, command, id)` and keeps the command in `pendingCommands`. A failed new edit leaves no undo step. A refused undo or redo restores the accepted edit to its original history stack.
@@ -195,7 +199,8 @@ const activeRowPlugin: SpreadsheetPlugin = {
 ## Installing Plugins in React
 
 ```tsx
-import { Spreadsheet, SpreadsheetRef } from '@witqq/spreadsheet-react';
+import { useEffect, useRef } from 'react';
+import { Spreadsheet, type SpreadsheetRef } from '@witqq/spreadsheet-react';
 import { FormulaPlugin, ConditionalFormattingPlugin } from '@witqq/spreadsheet-plugins';
 
 function App() {
