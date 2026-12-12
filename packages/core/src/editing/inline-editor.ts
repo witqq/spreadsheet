@@ -98,6 +98,11 @@ export class InlineEditor {
     return this._isEditing;
   }
 
+  /** Preserve source strings for both editor commits and clipboard operations. */
+  get exactText(): boolean {
+    return this.hooks.exactText ?? false;
+  }
+
   get editingRow(): number {
     return this.currentRow;
   }
@@ -135,7 +140,7 @@ export class InlineEditor {
    * Open the editor on the given cell. If already editing, commits the
    * current cell first.
    */
-  open(row: number, col: number, initialText?: string, original?: CellValue): void {
+  open(row: number, col: number, initialText?: string, original?: CellValue, focus = true): void {
     if (this._isEditing) {
       if (!this.commitAndClose('programmatic')) return;
     }
@@ -172,12 +177,12 @@ export class InlineEditor {
 
     // Append to container
     this.config.container.appendChild(this.textarea);
-    this.textarea.focus();
+    if (focus) this.textarea.focus();
     if (initialText !== undefined) {
       // Type-to-edit: cursor at end of initial text
       const len = this.textarea.value.length;
       this.textarea.setSelectionRange(len, len);
-    } else {
+    } else if (focus) {
       this.textarea.select();
     }
 
@@ -222,10 +227,10 @@ export class InlineEditor {
     const newValueStr = this.textarea.value;
 
     // Coerce first so comparison uses the same type as originalValue
-    const coerced = this.hooks.exactText ? newValueStr : this.coerceValue(newValueStr);
+    const coerced = this.exactText ? newValueStr : this.coerceValue(newValueStr);
 
     // Only fire commit if value actually changed
-    const changed = this.hooks.exactText ? newValueStr !== String(this.originalValue ?? '') : coerced !== this.originalValue;
+    const changed = this.exactText ? newValueStr !== String(this.originalValue ?? '') : coerced !== this.originalValue;
     if (changed) {
       const allowed = this.hooks.beforeCommit?.(this.input!,reason);
       if (allowed === false) {

@@ -25,6 +25,7 @@ function createTestSetup() {
   const eventBus = new EventBus();
   const onDataChange = vi.fn();
   const isEditing = vi.fn(() => false);
+  const isCellEditable = vi.fn(() => true);
 
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -36,7 +37,7 @@ function createTestSetup() {
     commandManager,
     eventBus,
     isEditing,
-    isCellEditable: () => true,
+    isCellEditable,
     onDataChange,
   });
   clipboardManager.attach(container);
@@ -48,6 +49,7 @@ function createTestSetup() {
     eventBus,
     onDataChange,
     isEditing,
+    isCellEditable,
     container,
     clipboardManager,
     cleanup() {
@@ -152,6 +154,32 @@ describe('ClipboardManager', () => {
   });
 
   describe('cut', () => {
+    it('does not clear cells when the native event has no writable transfer', () => {
+      setup.selectionManager.selectCell(0, 0);
+      setup.container.dispatchEvent(new Event('cut', { cancelable: true }));
+      const denied = createClipboardEvent('cut');
+      denied.clipboardData!.setData = () => { throw new DOMException('Denied'); };
+      setup.container.dispatchEvent(denied);
+      expect(setup.cellStore.get(0, 0)?.value).toBe('Alice');
+      expect(setup.commandManager.canUndo()).toBe(false);
+    });
+
+    it.each(['changed', 'revoked', 'detached'])(
+      'leaves the entire range intact if the source is %s during a menu cut',
+      async (reason) => {
+        setup.selectionManager.selectCell(0, 0);
+        setup.selectionManager.extendSelection(0, 1);
+        const cut = setup.clipboardManager.cutFromMenu({ writeText: async () => {} });
+        if (reason === 'changed') setup.cellStore.setValue(0, 1, 42);
+        if (reason === 'revoked') setup.isCellEditable.mockReturnValue(false);
+        if (reason === 'detached') setup.clipboardManager.detach();
+        await cut;
+        expect(setup.cellStore.get(0, 0)?.value).toBe('Alice');
+        expect(setup.cellStore.get(0, 1)?.value).toBe(reason === 'changed' ? 42 : 30);
+        expect(setup.commandManager.canUndo()).toBe(false);
+      },
+    );
+
     it('copies data and clears source cells', () => {
       setup.selectionManager.selectCell(0, 0);
       setup.selectionManager.extendSelection(0, 1);
@@ -198,6 +226,20 @@ describe('ClipboardManager', () => {
   });
 
   describe('paste', () => {
+    it('keeps classic number coercion and the respective menu and keyboard boolean policies', () => {
+      setup.selectionManager.selectCell(2, 0);
+      setup.clipboardManager.pasteFromMenu('001\t 004 \tTRUE', 2, 0);
+      expect(setup.cellStore.get(2, 0)?.value).toBe(1);
+      expect(setup.cellStore.get(2, 1)?.value).toBe(4);
+      expect(setup.cellStore.get(2, 2)?.value).toBe('TRUE');
+
+      setup.selectionManager.selectCell(3, 0);
+      setup.container.dispatchEvent(createClipboardEvent('paste', { 'text/plain': '001\t 004 \tTRUE' }));
+      expect(setup.cellStore.get(3, 0)?.value).toBe(1);
+      expect(setup.cellStore.get(3, 1)?.value).toBe(4);
+      expect(setup.cellStore.get(3, 2)?.value).toBe(true);
+    });
+
     it('pastes TSV data at active cell', () => {
       setup.selectionManager.selectCell(3, 0);
       const event = createClipboardEvent('paste', {

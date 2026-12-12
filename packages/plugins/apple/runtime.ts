@@ -62,13 +62,14 @@ function mount(token: string, slot: HTMLElement, state: State) {
       switch(action) {
         case 'update': {
           const next: State = args.state;
+          const snapshot = JSON.stringify(state.snapshot) === JSON.stringify(next.snapshot) ? state.snapshot : next.snapshot;
           sheet.applyProjection({
-            snapshot: JSON.stringify(state.snapshot) === JSON.stringify(next.snapshot) ? undefined : next.snapshot,
+            snapshot,
             editable: next.editable, editOnTap: next.configuration.editOnTap,
             defaultColumnWidth: next.configuration.defaultColumnWidth,
             presence: next.presence, ...style(next.configuration),
           });
-          state = next;
+          state = { ...next, snapshot };
           return true;
         }
         case 'select': sheet.selectCell(args.address); return true;
@@ -79,9 +80,8 @@ function mount(token: string, slot: HTMLElement, state: State) {
         case 'retry':return sheet.retryCommand(args.id);
         case 'discard':return sheet.discardCommand(args.id);
         case 'flush':
-          await Promise.resolve();
-          await Promise.allSettled([...pending]);
-          if (sheet.pendingCommands.size) throw new Error('Pending spreadsheet commands require acknowledgement');
+          await sheet.flush();
+          while (pending.size) await Promise.allSettled([...pending]);
           return draft;
         case 'import': {
           const binary=atob(args.base64), bytes=Uint8Array.from(binary,ch=>ch.charCodeAt(0));

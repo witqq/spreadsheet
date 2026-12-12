@@ -66,9 +66,17 @@ export interface SpreadsheetSnapshot {
   view?: SpreadsheetViewSettings;
 }
 
+/** Exact membership of a rectangular selection in the sender's view. */
+export interface SpreadsheetRange {
+  rowIds: readonly string[];
+  columnIds: readonly string[];
+}
+
 export interface SpreadsheetSelection extends SpreadsheetAddress {
   endRowId?: string;
   endColumnId?: string;
+  /** Authoritative when supplied. Endpoints alone cannot represent filtered or disjoint ranges. */
+  ranges?: readonly SpreadsheetRange[];
 }
 
 export interface SpreadsheetPresence extends SpreadsheetSelection {

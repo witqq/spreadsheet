@@ -194,7 +194,7 @@ Access via `engine.getContextMenuManager()`:
 
 | Method | Signature | Description |
 |---|---|---|
-| `addRenderLayer` | `(layer) => void` | Append a render layer |
+| `addRenderLayer` | `(layer: RenderLayer, target?: string) => void` | Pass `'before-cell-text'` for backgrounds. The default draws above cell text |
 | `insertRenderLayerBefore` | `(layer, beforeLayer) => void` | Insert layer before another |
 | `getRenderLayer` | `<T>(layerClass) => T \| undefined` | Get layer by class |
 | `removeRenderLayer` | `(layer) => void` | Remove a render layer |

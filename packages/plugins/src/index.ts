@@ -61,7 +61,7 @@ export { rebaseFormulaReferences } from './hosted/formula-rebase';
 export type { FormulaRebaseEdit } from './hosted/formula-rebase';
 export type {
   HostedSpreadsheetOptions, HostedSpreadsheetUpdate, SpreadsheetAddress, SpreadsheetColumn, SpreadsheetCommand, SpreadsheetDraft,
-  SpreadsheetPresence, SpreadsheetRow, SpreadsheetSelection, SpreadsheetSnapshot, SpreadsheetViewSettings,
+  SpreadsheetPresence, SpreadsheetRange, SpreadsheetRow, SpreadsheetSelection, SpreadsheetSnapshot, SpreadsheetViewSettings,
 } from './hosted/types';
 export {
   DecoratorsPlugin,

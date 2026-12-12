@@ -89,7 +89,8 @@ export class CellTextLayer implements RenderLayer {
         // Default: use text measure cache for wrapped text height
         if (renderer.render && cellData.displayValue == null) continue;
 
-        const text = cellData.displayValue ?? renderer.format(cellData.value, cellData, physRow, c, col);
+        const text = cellData.displayValue ?? this.typeRegistry.getTextFormat(physRow, c, cellData)?.displayValue
+          ?? renderer.format(cellData.value, cellData, physRow, c, col);
         if (text === '') continue;
 
         const cr = colRects[c];
@@ -395,9 +396,10 @@ export class CellTextLayer implements RenderLayer {
         }
       }
 
-      ctx.fillStyle = cellStyle?.textColor ?? theme.colors.cellText;
+      const format = this.typeRegistry.getTextFormat(physRow, c, cellData);
+      ctx.fillStyle = format?.textColor ?? cellStyle?.textColor ?? theme.colors.cellText;
 
-      const text = cellData.displayValue ?? renderer.format(rawValue, cellData, physRow, c, col);
+      const text = cellData.displayValue ?? format?.displayValue ?? renderer.format(rawValue, cellData, physRow, c, col);
       if (text === '') continue;
 
       // Per-cell alignment, wrapping, and indent

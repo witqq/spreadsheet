@@ -21,6 +21,7 @@ function isRecord(value: unknown): boolean {
 const optionalNumber = (value: unknown) => value === undefined || Number.isFinite(value);
 const optionalString = (value: unknown) => value === undefined || typeof value === 'string';
 const optionalBoolean = (value: unknown) => value === undefined || typeof value === 'boolean';
+const validIds = (ids: unknown) => Array.isArray(ids) && ids.length > 0 && ids.every(id=>typeof id === 'string');
 const isDirection = (value: unknown) => value === 'asc' || value === 'desc';
 const isFilterValue = (value: unknown) =>
   value === null || typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value);
@@ -66,7 +67,10 @@ export function checkPresentation({ theme, locale, presence, editable, editOnTap
     for (const cursor of presence) {
       if (!isRecord(cursor) || typeof cursor.clientId !== 'string' || typeof cursor.name !== 'string' ||
           typeof cursor.color !== 'string' || typeof cursor.rowId !== 'string' || typeof cursor.columnId !== 'string' ||
-          !optionalString(cursor.endRowId) || !optionalString(cursor.endColumnId))
+          !optionalString(cursor.endRowId) || !optionalString(cursor.endColumnId) ||
+          (cursor.ranges !== undefined && (!Array.isArray(cursor.ranges) ||
+            !cursor.ranges.every((range: {rowIds:unknown;columnIds:unknown}) =>
+              isRecord(range) && validIds(range.rowIds) && validIds(range.columnIds)))))
         throw new TypeError('Invalid spreadsheet presence');
     }
   }

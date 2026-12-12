@@ -9,6 +9,7 @@ import type {
 } from '@witqq/spreadsheet';
 
 const ICON_SIZE = 14;
+const SLOT_SIZE = ICON_SIZE + 2;
 const LINK_COLOR = '#1976D2';
 
 export const LINK_HIT_ZONE = 'link-open';
@@ -19,7 +20,11 @@ export const LINK_HIT_ZONE = 'link-open';
  */
 export class LinkDecorator implements CellDecorator {
   readonly id = 'link';
-  readonly position = 'overlay' as const;
+  readonly position = 'right' as const;
+
+  getWidth(): number {
+    return SLOT_SIZE;
+  }
 
   render(
     ctx: CanvasRenderingContext2D,
@@ -34,7 +39,7 @@ export class LinkDecorator implements CellDecorator {
     if (!link) return;
 
     // Draw a small link icon at top-right corner
-    const iconX = x + width - ICON_SIZE - 2;
+    const iconX = x + width - SLOT_SIZE;
     const iconY = y + 2;
     const iconSize = ICON_SIZE - 2;
 
@@ -81,10 +86,10 @@ export class LinkDecorator implements CellDecorator {
     return [
       {
         id: LINK_HIT_ZONE,
-        x: width - ICON_SIZE - 2,
+        x: width - SLOT_SIZE,
         y: 0,
-        width: ICON_SIZE + 2,
-        height: ICON_SIZE + 2,
+        width: SLOT_SIZE,
+        height: SLOT_SIZE,
         cursor: 'pointer',
         padding: 3,
       },

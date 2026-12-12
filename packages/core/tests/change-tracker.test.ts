@@ -229,10 +229,12 @@ describe('ChangeTracker', () => {
   });
 
   describe('clearChanges', () => {
-    it('clears all changed cells and metadata', () => {
+    it('clears status and errors while preserving other metadata', () => {
       const { cellStore, tracker } = createTracker();
       cellStore.setValue(0, 0, 'a');
       cellStore.setValue(1, 0, 'b');
+      const metadata = { progress: 0.5, link: { url: 'x' }, comment: 'Keep', plugin: 42 };
+      cellStore.setMetadata(0, 0, metadata);
       tracker.captureBaseline();
 
       const cmd = new BatchCellEditCommand(cellStore, [
@@ -243,11 +245,38 @@ describe('ChangeTracker', () => {
       tracker.handleCommandExecute(cmd);
       expect(tracker.getChangedCells()).toHaveLength(2);
 
+      tracker.setCellStatus(0, 0, 'error', 'Rejected');
       tracker.clearChanges();
       expect(tracker.getChangedCells()).toHaveLength(0);
-      expect(tracker.getCellStatus(0, 0)).toBeUndefined();
+      expect(cellStore.get(0, 0)).toStrictEqual({ value: 'x', metadata });
       expect(tracker.getCellStatus(1, 0)).toBeUndefined();
     });
+  });
+
+  it('resets just the replaced cell and tracks its next edit against the new baseline', () => {
+    const { cellStore, tracker } = createTracker();
+    const metadata = { progress: 0.5, link: { url: 'x' } };
+    cellStore.set(0, 0, { value: '2', metadata });
+    const batch = new BatchCellEditCommand(cellStore, [
+      { row: 0, col: 0, oldValue: '2', newValue: '9' },
+      { row: 0, col: 1, oldValue: null, newValue: 'other' },
+    ]);
+    batch.execute();
+    tracker.handleCommandExecute(batch);
+    tracker.setCellStatus(0, 0, 'error', 'Rejected');
+    cellStore.setValue(0, 0, '11');
+    tracker.resetCell(0, 0);
+    expect(cellStore.get(0, 0)).toStrictEqual({ value: '11', metadata });
+    expect(tracker.getChangedCells()).toEqual([{ row: 0, col: 1 }]);
+    expect(tracker.getCellStatus(0, 1)).toBe('changed');
+
+    const next = new CellEditCommand(cellStore, 0, 0, '11', '2');
+    next.execute();
+    tracker.handleCommandExecute(next);
+    expect(tracker.getCellStatus(0, 0)).toBe('changed');
+    next.undo();
+    tracker.handleCommandUndo(next);
+    expect(cellStore.get(0, 0)).toStrictEqual({ value: '11', metadata });
   });
 
   describe('integration with CommandManager', () => {

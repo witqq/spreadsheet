@@ -31,13 +31,26 @@ public struct SpreadsheetAddress: Codable, Equatable, Sendable {
     }
 }
 
+public struct SpreadsheetRange: Codable, Equatable, Sendable {
+    public var rowIds: [String]
+    public var columnIds: [String]
+
+    public init(rowIds: [String], columnIds: [String]) {
+        self.rowIds = rowIds
+        self.columnIds = columnIds
+    }
+}
+
 public struct SpreadsheetSelection: Codable, Equatable, Sendable {
     public var rowId: String
     public var columnId: String
     public var endRowId: String?
     public var endColumnId: String?
 
-    public init(rowId: String, columnId: String, endRowId: String? = nil, endColumnId: String? = nil) {
+    public var ranges: [SpreadsheetRange]?
+
+    public init(rowId: String, columnId: String, endRowId: String? = nil, endColumnId: String? = nil, ranges: [SpreadsheetRange]? = nil) {
+        self.ranges = ranges
         self.rowId = rowId
         self.columnId = columnId
         self.endRowId = endRowId
@@ -54,7 +67,10 @@ public struct SpreadsheetPresence: Codable, Equatable, Sendable {
     public var endRowId: String?
     public var endColumnId: String?
 
-    public init(clientId: String, name: String, color: String, rowId: String, columnId: String, endRowId: String? = nil, endColumnId: String? = nil) {
+    public var ranges: [SpreadsheetRange]?
+
+    public init(clientId: String, name: String, color: String, rowId: String, columnId: String, endRowId: String? = nil, endColumnId: String? = nil, ranges: [SpreadsheetRange]? = nil) {
+        self.ranges = ranges
         self.clientId = clientId
         self.name = name
         self.color = color

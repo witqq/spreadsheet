@@ -97,13 +97,17 @@ export class ChangeTracker {
 
     if (oldStatus === status) return;
 
-    const meta: Partial<CellMetadata> =
-      errorMessage !== undefined
-        ? { status, errorMessage }
-        : status !== 'error'
-          ? { status, errorMessage: undefined }
-          : { status };
-    this.cellStore.setMetadata(row, col, meta);
+    if (status === undefined) {
+      this.clearStatus(row, col);
+    } else {
+      const meta: Partial<CellMetadata> =
+        errorMessage !== undefined
+          ? { status, errorMessage }
+          : status !== 'error'
+            ? { status, errorMessage: undefined }
+            : { status };
+      this.cellStore.setMetadata(row, col, meta);
+    }
 
     if (status === 'saved') {
       // Update baseline to current value on save
@@ -131,13 +135,29 @@ export class ChangeTracker {
     return Array.from(this.changedCells).map(parseKey);
   }
 
+  /** Forget one physical cell's baseline and status after an authoritative replacement. */
+  resetCell(row: number, col: number): void {
+    const key = cellKey(row, col);
+    this.baselines.delete(key);
+    this.changedCells.delete(key);
+    this.setCellStatus(row, col, undefined);
+  }
+
+  private clearStatus(row: number, col: number): void {
+    const cell = this.cellStore.get(row, col);
+    if (!cell?.metadata) return;
+    const { status: _status, errorMessage: _message, ...metadata } = cell.metadata;
+    if (Object.keys(metadata).length) this.cellStore.set(row, col, { ...cell, metadata });
+    else this.cellStore.clearMetadata(row, col);
+  }
+
   /** Clear all change tracking, update baselines to current values. */
   clearChanges(): void {
     for (const key of this.changedCells) {
       const { row, col } = parseKey(key);
       const existing = this.cellStore.get(row, col);
       if (existing?.metadata?.status === 'changed' || existing?.metadata?.status === 'error') {
-        this.cellStore.clearMetadata(row, col);
+        this.clearStatus(row, col);
       }
     }
     this.changedCells.clear();
@@ -161,13 +181,7 @@ export class ChangeTracker {
       const existing = this.cellStore.get(row, col);
       const oldStatus = existing?.metadata?.status;
       if (oldStatus === 'changed' || oldStatus === 'error') {
-        this.cellStore.clearMetadata(row, col);
-        this.eventBus.emit('cellStatusChange', {
-          row,
-          col,
-          oldStatus,
-          newStatus: undefined,
-        });
+        this.setCellStatus(row, col, undefined);
       }
     } else {
       // Value differs from baseline — mark as changed

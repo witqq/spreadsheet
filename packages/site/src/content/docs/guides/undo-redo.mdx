@@ -31,6 +31,10 @@ The history stack holds up to 100 commands by default. When the limit is reached
 | `InsertRowCommand` | Insert a row at a given index |
 | `DeleteRowCommand` | Delete a row at a given index |
 
+## Hosted edits
+
+Undo and redo of a hosted cell edit send a `setCells` command to your writer. If the targeted edit is still pending, the grid waits for acceptance and proceeds only if that edit is still on top. A rejection never redirects the request to another edit. See [Recover from a failed write](/plugins/overview/#recover-from-a-failed-write) for retry and discard behavior.
+
 ## Undo/Redo Buttons
 
 Expose undo and redo through toolbar buttons via ref. Use `commandExecute`, `commandUndo`, and `commandRedo` events to track state:
@@ -97,6 +101,12 @@ function App() {
 | Method | Signature | Description |
 |---|---|---|
 | `execute` | `(command: Command) => void` | Execute and push to history |
+| `recordApplied` | `(command: Command) => void` | Record an already applied edit and clear redo without executing it again |
+| `hold` | `(command: Command, direction?: 'execute' \| 'undo' \| 'redo') => void` | Reserve the history entry until the writer responds |
+| `release` | `(command: Command, replacement?: Command) => void` | Accept the held entry, optionally replacing it in place |
+| `reject` | `(command: Command) => 'undo' \| 'redo' \| undefined` | Remove a rejected edit or restore a refused history move. The caller restores the cell data |
+| `resumeMove` | `(command: Command, direction: 'undo' \| 'redo') => boolean` | Move the same available top entry between stacks without executing it |
+| `discardWhere` | `(matches: (command: Command) => boolean) => void` | Remove matching entries from both stacks |
 | `undo` | `() => Command \| undefined` | Undo last command |
 | `redo` | `() => Command \| undefined` | Redo last undone command |
 | `canUndo` | `() => boolean` | Whether undo is available |
@@ -104,6 +114,8 @@ function App() {
 | `clear` | `() => void` | Clear entire history |
 
 ### Command Interface
+
+For a plugin that also runs in a standalone widget, identify a batch with `'kind' in command && command.kind === BatchCellEditCommand.kind`. This works across separate copies of the core. The formula plugin uses it to recalculate after paste.
 
 ```typescript
 interface Command {

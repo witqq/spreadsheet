@@ -7,7 +7,9 @@ import { ClipboardDemo } from '../../../components/demos/ClipboardDemo';
 import clipboardSource from '../../../components/demos/ClipboardDemo.tsx?raw';
 import { Code } from '@astrojs/starlight/components';
 
-Spreadsheet's `ClipboardManager` provides full clipboard support. Selected cells can be copied (Ctrl+C), cut (Ctrl+X), or pasted (Ctrl+V). Data is written in two formats simultaneously: `text/plain` as tab-separated values (TSV) and `text/html` as an HTML table. This dual-format approach enables direct interop with Excel and Google Sheets.
+Use Ctrl+C or Ctrl+X to copy or cut the first selected range. Keyboard operations write both tab-separated values (TSV) and an HTML table. Ctrl+V prefers an HTML table and falls back to TSV. The context menu uses plain text through the browser's Clipboard API.
+
+Menu Copy and Cut keep the range under the pointer when the menu opened. If a filter hides any of its rows before you choose the action, the clipboard and the original cells stay unchanged. Menu Paste follows the original destination through a sort in both local and hosted grids. It stops if the row disappears or if a selection callback replaces the data.
 
 <ClipboardDemo client:visible />
 
@@ -16,7 +18,7 @@ Spreadsheet's `ClipboardManager` provides full clipboard support. Selected cells
 <Code code={clipboardSource} lang="tsx" title="ClipboardDemo.tsx" />
 </details>
 
-Cut operations clear the source cells using an undoable `BatchCellEditCommand`, so Ctrl+Z restores the original values. Paste clips at grid boundaries — if the pasted data exceeds the grid dimensions, excess rows and columns are silently dropped.
+Cut clears editable source cells in one undoable batch after writing to the clipboard. Menu Cut checks the original cells again when the write finishes. If the write fails or any cell due for clearing has changed, become hidden or lost edit access, the whole range stays intact. Moving the selection does not redirect the cut. Paste clips excess rows and columns at the grid boundaries.
 
 ## Editable Table with Clipboard
 
@@ -77,20 +79,22 @@ function App() {
 | TSV | `text/plain` | Tab-separated values, newlines between rows |
 | HTML | `text/html` | `<table>` with `<tr>` and `<td>` elements |
 
-When pasting from external sources, Spreadsheet reads `text/html` first for richer structure (Excel/Google Sheets format). If unavailable, it falls back to parsing `text/plain` (TSV).
+### Preserving source text
+
+Hosted grids preserve strings such as `"001"`, `" 004 "` and `"=A1*2"` in the `setCells` command for keyboard and menu paste. Copy uses the formula source. Quoted TSV fields can contain tabs and line breaks. HTML table cells retain surrounding spaces and convert `<br>` to a line break. If the view sorts while menu Paste waits for permission, the first field still targets the original record. Hiding or replacing that record cancels the paste.
+
+By default, a local grid converts numeric fields to numbers and empty fields to `null`. Keyboard paste also converts `TRUE` and `FALSE` to booleans. Menu paste keeps those two fields as text. For exact input in a local grid, include `exactText: true` in the mounted inline editor's `setHooks` call. This setting applies to both typing and clipboard operations.
 
 ## Serialization Utilities
 
-The clipboard module exports standalone serialization functions:
+Pass `true` as the second argument to `serializeToTSV`, `parseTSV` and `parseHTML` to preserve source text. The HTML parser requires a browser DOM and returns `null` if it finds no table.
 
 ```typescript
 import { serializeToTSV, serializeToHTML, parseTSV, parseHTML } from '@witqq/spreadsheet';
 
-// Serialize cell data to clipboard formats
-const tsv: string = serializeToTSV(cells);    // Tab-separated values
-const html: string = serializeToHTML(cells);   // HTML <table>
-
-// Parse clipboard data back to cell values
-const fromTSV: CellValue[][] = parseTSV(tsvString);
-const fromHTML: CellValue[][] | null = parseHTML(htmlString);
+const cells = [['001', ' 004 ', '=A1*2', 'first\nsecond']];
+const tsv = serializeToTSV(cells, true);
+const html = serializeToHTML(cells);
+const fromTSV = parseTSV(tsv, true);
+const fromHTML = parseHTML(html, true);
 ```

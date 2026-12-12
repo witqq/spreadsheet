@@ -5,6 +5,98 @@ import WebKit
 import WitSpreadsheet
 
 @MainActor final class EmbeddedTests: XCTestCase {
+    func testFlushWaitsForDependentChangesAndCarriesSelectionMembership() async throws {
+        let view = WKWebView(frame:CGRect(x:0,y:0,width:390,height:360))
+        let loaded = expectation(description:"Host page loaded")
+        let delegate = Loading(loaded)
+        view.navigationDelegate = delegate
+        view.loadHTMLString("""
+        <main id='table' style='position:relative;height:260px'></main>
+        <script>
+        document.addEventListener('witspreadsheetready', event => { window.grid=event.detail.engine })
+        </script>
+        """,baseURL:nil)
+        await fulfillment(of:[loaded],timeout:8)
+        var commands: [SpreadsheetCommand] = []
+        var release: CheckedContinuation<Void,Never>?
+        let started = expectation(description:"First change waiting for permission")
+        let controller = SpreadsheetController { cmd,_ in
+            if commands.isEmpty {
+                await withCheckedContinuation { continuation in
+                    release = continuation
+                    started.fulfill()
+                }
+            }
+            commands.append(cmd)
+        }
+        var selection: SpreadsheetSelection?
+        controller.onSelectionChange = { if $0?.ranges != nil { selection = $0 } }
+        let document = SpreadsheetSnapshot(columns:[.init(id:"a",title:"A"),.init(id:"b",title:"B")],
+            rows:[.init(id:"first",cells:["2","x"]),.init(id:"second",cells:["1","y"])])
+        try await controller.mount(in:view,slotID:"table",snapshot:document,editable:true)
+        let script = """
+        window.grid.getSelectionManager().selectRow(0);
+        window.grid.sortBy([{col:0,direction:'asc'}]);
+        window.grid.setColumnFilter(1,[{col:1,operator:'contains',value:'x'}]);
+        """
+        try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void,Error>) in
+            view.evaluateJavaScript(script) { _,error in
+                if let error { reply.resume(throwing:error) } else { reply.resume() }
+            }
+        }
+        await fulfillment(of:[started],timeout:8)
+        async let draft = controller.flush()
+        await Task.yield()
+        release?.resume()
+        let remaining = try await draft
+        XCTAssertNil(remaining)
+        XCTAssertEqual(commands.count,2)
+        XCTAssertEqual(selection?.ranges,[.init(rowIds:["first"],columnIds:["a","b"])])
+        await controller.unmount()
+        withExtendedLifetime(delegate) {}
+    }
+
+    func testCombinedSnapshotRestoresInputAndAllowsNextCommit() async throws {
+        let view = WKWebView(frame:CGRect(x:0,y:0,width:390,height:360))
+        let loaded = expectation(description:"Host page loaded")
+        let delegate = Loading(loaded)
+        view.navigationDelegate = delegate
+        view.loadHTMLString("""
+        <main id='table' style='position:relative;height:260px'></main>
+        <script>
+        document.addEventListener('witspreadsheetready', event => { window.sheet=event.detail.hosted })
+        </script>
+        """,baseURL:nil)
+        await fulfillment(of:[loaded],timeout:8)
+        var commands: [SpreadsheetCommand] = []
+        let controller = SpreadsheetController { cmd,_ in commands.append(cmd) }
+        let address = SpreadsheetAddress(rowId:"r",columnId:"a")
+        var document = SpreadsheetSnapshot(columns:[.init(id:"a",title:"A"),.init(id:"b",title:"B")],
+            rows:[.init(id:"r",cells:["2","=A1*2"])])
+        try await controller.mount(in:view,slotID:"table",snapshot:document,editable:true)
+        for value in ["9","7","5"] {
+            let opened = try await controller.editCell(address,value:value)
+            XCTAssertTrue(opened)
+            let input = try await controller.flush()
+            XCTAssertEqual(input?.originalValue,"2")
+            let committed = try await controller.commitEditing()
+            XCTAssertTrue(committed)
+            _ = try await controller.flush()
+            XCTAssertEqual(commands.last,.setCells([.init(rowId:"r",columnId:"a",value:value)]))
+            // The writer can coalesce a newer remote edit with the local confirmation.
+            if value == "7" { document.rows[0].cells[1] = "=A1*3" }
+            try await controller.update(snapshot:document,editable:true)
+            let total: Int = try await withCheckedThrowingContinuation { reply in
+                view.evaluateJavaScript("window.sheet.engine.getCell(0,1).value") { result,error in
+                    if let error { reply.resume(throwing:error) } else { reply.resume(returning:result as? Int ?? -1) }
+                }
+            }
+            XCTAssertEqual(total,value == "9" ? 4 : 6)
+        }
+        await controller.unmount()
+        withExtendedLifetime(delegate) {}
+    }
+
     func testRejectedUpdatesPreserveTheMountedDraftPermissionsAndDocument() async throws {
         let view = WKWebView(frame:CGRect(x:0,y:0,width:390,height:360))
         let loaded = expectation(description:"Host page loaded")

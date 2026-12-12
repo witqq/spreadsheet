@@ -46,7 +46,8 @@ export class FormulaPlugin implements SpreadsheetPlugin {
     bus.on('commandRedo',this.reload);
     // Paste and autofill update a complete range without a cellChange event.
     this.unsubscribeBatch = api.engine.getCommandManager().subscribe((command,direction) => {
-      if (direction === 'execute' && command instanceof BatchCellEditCommand) this.reload();
+      if (direction === 'execute' && 'kind' in command && command.kind === BatchCellEditCommand.kind)
+        this.reload();
     });
     this.reload();
   }

@@ -75,7 +75,7 @@ Orchestrates layer rendering. Layers are stored in an ordered array.
 7. RowNumberLayer — row numbers (if enabled)
 8. SelectionOverlayLayer — selection highlight, active cell (always last)
 
-Plugin layers are inserted before GridLinesLayer (or before SelectionOverlayLayer if no grid lines), ensuring plugins render above cell text but below the grid overlay.
+By default, the engine inserts plugin layers above cell text and before GridLinesLayer, or before SelectionOverlayLayer when grid lines are off. With `engine.addRenderLayer(layer, 'before-cell-text')`, the engine locates its own CellTextLayer so plugins can paint below content even when the widget bundles a separate copy of the core.
 
 ### Frozen Pane Rendering
 
@@ -102,13 +102,13 @@ Cache invalidation occurs on theme change, data change, or structural change (co
 1. Clips to cell area (excluding headers and row number gutter)
 2. Collects visible cells, handling merge anchors that may be off-screen
 3. For each cell, resolves the cell type from column definition, cell data, or auto-detection
-4. Applies per-cell `textColor` and font properties (`fontFamily`, `fontSize`, `fontWeight`, `fontStyle`) from `CellStyle`, falling back to theme defaults
+4. Uses the last matching text formatter's color, then `CellStyle.textColor`, then the theme. Font properties come from the cell style and theme.
 5. Applies per-cell `textAlign` (`left`/`center`/`right`) from `CellStyle`, falling back to `renderer.align` (cell type default)
 6. Applies per-cell `verticalAlign` (`top`/`middle`/`bottom`) by computing text Y position within the cell
 7. Applies per-cell `textWrap` from `CellStyle` with bidirectional override: `cellStyle?.textWrap ?? col.wrapText ?? false` — per-cell can enable or disable wrapping regardless of column setting
 8. Applies per-cell `indent` — shifts text position and reduces available width by `indent * padding` pixels
 9. Collects applicable `CellDecorator` instances from `CellTypeRegistry.getDecorators()` and renders in order: underlay → left → right → text/custom → overlay. Left/right decorators reserve horizontal space, shifting text inward. Animated decorators (with `animated: true` on their registration) receive a `DOMHighResTimeStamp` via the `timestamp` parameter for frame-based animation.
-10. Custom renderer path: delegates to `renderer.render()` if the cell type provides one
+10. Delegates to `renderer.render()` if the cell type provides one and the cell has no explicit `displayValue`
 11. Wrap text path: uses `TextMeasureCache.getWrappedLines()` for word breaking, draws each line with proper alignment and vertical alignment
 12. Single-line path: uses `TextMeasureCache.truncateText()` with ellipsis, draws via `ctx.fillText()`
 13. Also provides `measureHeights()` for the auto row-size system, accounting for per-cell textWrap, indent, decorator widths, and custom fonts
@@ -143,8 +143,9 @@ Sparse map storage: `Map<string, CellData>` keyed by `"row:col"` string (e.g. `"
 **Version tracking:** `_version` counter incremented on every `set()`, `delete()`, `clear()`. Bulk methods (`bulkLoadChunk`, `bulkGenerate`) increment version once at the end for efficiency.
 
 **CellData interface** (`types/interfaces.ts`):
-- `value: CellValue` — raw value (`string | number | boolean | Date | null`)
-- `displayValue?: string` — formatted override
+- `value: CellValue` — current value, including the computed result for a formula
+- `displayValue?: string` — overrides the displayed text and the value announced on selection
+- `literalSource?: string` — escaped text retained for editing and clipboard operations
 - `formula?: string` — e.g. `"=SUM(A1:A10)"`
 - `style?: CellStyleRef` — `{ ref: string, style: CellStyle }`
 - `type?: CellType` — rendering/editing behavior
@@ -298,7 +299,7 @@ A `<textarea>` element positioned absolutely over the target cell at `z-index: 2
 | Scroll | Commit and close (except frozen corner cells) |
 | Click outside | Commit and close |
 
-**Value coercion:** On commit, attempts to parse the string back to the original type — numbers are parsed via `Number()`, booleans via string comparison.
+The default editor coerces input on commit. Hosted grids enable `exactText` and `keepOnScroll` to preserve source strings and keep drafts open while scrolling. The clipboard manager reads the current editor policy for keyboard and menu operations.
 
 ### CellEditorRegistry
 
@@ -339,19 +340,26 @@ The editing→command data flow:
 ```
 Editor commit → engine onCommit callback
   → dataView.getPhysicalRow(logicalRow)   // handle sorting/filtering
-  → new CellEditCommand(cellStore, physRow, col, old, new)
+  → previous = cellInput(cellStore.get(physRow, col))
+  → new CellEditCommand(cellStore, physRow, col, previous, newValue)
   → commandManager.execute(command)        // pushes to undo stack
   → eventBus.emit('cellChange', ...)       // notify listeners
   → renderScheduler.requestRender()        // schedule repaint
 ```
 
-**CellEditCommand** (`commands/cell-edit-command.ts`) — stores row, col, oldValue, newValue. `execute()` calls `cellStore.setValue()`, `undo()` restores the old value.
+**CellEditCommand** (`commands/cell-edit-command.ts`) delegates a single edit to `BatchCellEditCommand`. The command retains the input it displaces at commit time. The editor and `cellChange` callback retain the opening value for conflict checks.
 
-**BatchCellEditCommand** (`commands/batch-cell-edit-command.ts`) — for multi-cell operations (paste, autofill). Undo applies changes in reverse order.
+**BatchCellEditCommand** (`commands/batch-cell-edit-command.ts`) applies changes through `CellStore.setInput` and undoes them in reverse order. FormulaPlugin recognizes batches by their shared `kind` across core and widget bundles.
 
 **CommandManager** (`commands/command-manager.ts`) — classic dual-stack undo/redo with configurable `historyLimit` (default 100). `execute()` pushes to undo stack and clears redo stack.
 
-Key design: logical→physical row translation happens at commit time, not in the command — commands store physical rows so undo works correctly even after re-sorting.
+Commands store physical rows so undo can target the same record after sorting. The context menu captures the physical row when it opens. Row replacement invalidates the target.
+
+### Application-owned documents
+
+The React hosted component and the Swift WebKit runtime both pass confirmed snapshots to `HostedSpreadsheet` in `packages/plugins/src/hosted/`. The adapter reconciles local input by stable ID, including on repeated snapshots. It maps selected row and column IDs to visible ranges separately for each peer.
+
+The adapter serializes cell writes and holds their history entries until the writer responds. A rejection removes a new edit or restores a refused undo or redo to its source stack. Retrying a history move requires the same top entry. View changes are separate. The adapter creates each dependent `setView` from the outcome of the preceding view change. Both clients use the adapter's `flush()` to wait for delivery.
 
 ---
 
@@ -464,9 +472,7 @@ Each plugin receives a `PluginAPI` instance with:
 
 ### Plugin Patterns
 
-**Render layer plugin** (e.g. ConditionalFormatPlugin):
-- `install()`: create custom RenderLayer, call `engine.addRenderLayer(layer, 'content')`
-- `destroy()`: call `engine.removeRenderLayer(layer)`
+**ConditionalFormattingPlugin** installs a background layer before cell text and registers a text formatter with the cell type registry. On removal it detaches both and requests a redraw.
 
 **Event-driven plugin** (e.g. CollaborationPlugin):
 - `install()`: subscribe to EventBus events (`cellChange`, `selectionChange`), add RemoteCursorLayer
@@ -513,7 +519,7 @@ Each plugin receives a `PluginAPI` instance with:
 | FormulaPlugin | Excel-compatible formulas (SUM, AVERAGE, IF, etc.) |
 | FormulaWorker | Web Worker offload for formula calculation |
 | ContextMenuPlugin | Standard context menu (cut, copy, paste, insert/delete) |
-| ConditionalFormatPlugin | Conditional formatting rules |
+| ConditionalFormattingPlugin | Conditional formatting rules |
 | ExcelPlugin | .xlsx import/export |
 | ProgressiveLoaderPlugin | Lazy data loading |
 | CollaborationPlugin | Real-time collaboration via OT |
@@ -584,11 +590,7 @@ engine.getCellTypeRegistry().register('boolean', {
 
 ### Rendering Dispatch
 
-In CellTextLayer:
-- If the resolved renderer has a `render()` method → call it with full canvas control (ctx save/restore around each call)
-- Otherwise → call `format(value)`, then either:
-  - **Wrap text path:** `TextMeasureCache.getWrappedLines()` → multi-line with vertical centering
-  - **Single-line path:** `TextMeasureCache.truncateText()` with ellipsis → `ctx.fillText()`
+An explicit `CellData.displayValue` selects native text drawing, including for errors. Otherwise a custom `render()` method takes control when present. For native text, `CellTextLayer` uses the explicit display string, the matching formatter's display string or the type renderer's `format()`, in that order. Wrapped text uses `TextMeasureCache.getWrappedLines()`. Single lines use `TextMeasureCache.truncateText()`.
 
 Alignment is driven by per-cell `cellStyle?.textAlign`, falling back to `renderer.align` → sets `ctx.textAlign` + computes x-position. Vertical alignment (`cellStyle?.verticalAlign`) adjusts text Y position within the cell for both single-line and wrapped modes. Indent shifts the text start position and reduces available width.
 

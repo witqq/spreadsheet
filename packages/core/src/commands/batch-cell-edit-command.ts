@@ -17,6 +17,9 @@ export interface CellEdit {
  * Used by clipboard paste, autofill, and other bulk operations.
  */
 export class BatchCellEditCommand implements Command {
+  /** Shared with plugins even when the widget bundles its own copy of the core. */
+  static readonly kind = 'batch-cell-edit';
+  readonly kind = BatchCellEditCommand.kind;
   readonly description: string;
   private readonly formulas = new Map<number, Pick<CellData,'value'|'formula'|'type'>>();
 

@@ -138,7 +138,7 @@ export class AriaManager {
     const visibleCols = this.columns.filter((c) => !c.hidden);
     const colDef = visibleCols[col];
     const colName = colDef?.title ?? `Column ${col + 1}`;
-    const value = cell?.value ?? '';
+    const value = cell?.displayValue ?? cell?.value ?? '';
     const emptyLabel = this.locale?.aria?.cellEmpty ?? 'empty';
     const displayValue = value === '' ? emptyLabel : String(value);
 
@@ -147,7 +147,7 @@ export class AriaManager {
       tpl
         .replace('{column}', colName)
         .replace('{row}', String(row + 1))
-        .replace('{value}', displayValue),
+        .replace('{value}', () => displayValue),
     );
   };
 

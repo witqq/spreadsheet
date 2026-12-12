@@ -1,62 +1,181 @@
 import { test, expect } from '@playwright/test';
-import { join } from 'node:path';
 import * as XLSX from '../../packages/plugins/excel/vendor/xlsx.mjs';
-import type { HostedSpreadsheet, HostedSpreadsheetUpdate, SpreadsheetCommand } from '../../packages/plugins/src/index';
+import type { HostedSpreadsheetUpdate } from '../../packages/plugins/src/index';
+import { openGrid } from './fixtures/open-hosted-grid';
 
-declare global {
-  interface Window {
-    sheet: HostedSpreadsheet;
-    commands: SpreadsheetCommand[];
-    offline: boolean;
-    ids: string[];
-    hold: boolean;
-  }
+test('one confirmed document supersedes local input even if it matches an earlier snapshot', async ({page}) => {
+  await openGrid(page);
+  const grid=page.getByRole('grid');
+  await grid.dblclick({position:{x:85,y:47}});
+  await page.locator('textarea').fill('9');
+  await page.locator('textarea').press('Enter');
+  expect(await page.evaluate(()=>window.sheet.pendingCommands.size)).toBe(0);
+  const result=await page.evaluate(()=>{
+    const sheet=window.sheet;
+    sheet.applySnapshot({
+      columns:[{id:'a',title:'Quantity'},{id:'b',title:'Amount'}],
+      rows:[{id:'first',cells:['3','=A1*3']},{id:'next',cells:['5','=B1+1']}],
+    });
+    return [sheet.engine.getCell(0,0)?.value,sheet.engine.getCell(0,1)?.value];
+  });
+  expect(result).toEqual([3,9]);
+  await grid.dblclick({position:{x:85,y:47}});
+  await expect(page.locator('textarea')).toHaveValue('3');
+});
+
+for (const mode of ['sort','filter'] as const) {
+  test(`local ${mode} keeps the reported selection and next input on the same record`,async ({page})=>{
+    await openGrid(page);
+    const grid=page.getByRole('grid');
+    await page.evaluate(mode=>{
+      const sheet=window.sheet;
+      sheet.applySnapshot({
+        columns:[{id:'a',title:'Quantity'},{id:'b',title:'Amount'}],
+        rows:['2','1','3','4'].map((value,i)=>({id:String(i),cells:[value,i===1?'b':'a']})),
+      });
+      sheet.selectCell({rowId:mode==='sort'?'0':'2',columnId:'a'});
+      if(mode==='sort') sheet.engine.sortBy([{col:0,direction:'asc'}]);
+      else sheet.engine.setColumnFilter(1,[{col:1,operator:'contains',value:'a'}]);
+    },mode);
+    const target={rowId:mode==='sort'?'0':'2',columnId:'a'};
+    expect(await page.evaluate(()=>window.selected)).toEqual(target);
+    await grid.focus();
+    await grid.press('9');
+    await page.locator('textarea').press('Enter');
+    expect(await page.evaluate(()=>window.commands.at(-1))).toEqual({type:'setCells',edits:[{...target,value:'9'}]});
+  });
 }
 
-test('host-owned grid retains an active draft by ID, calculates, and round-trips an offline workbook', async ({
-  page,
-}) => {
-  const unexpected: string[] = [];
-  const dist = join(import.meta.dirname, '../../packages/plugins/dist');
-  await page.route('**/*', async (route) => {
-    const url = new URL(route.request().url());
-    if (url.origin === 'https://grid.test' && url.pathname === '/') {
-      return route.fulfill({
-        contentType: 'text/html',
-        body: `<!doctype html><meta charset="utf-8">
-        <main id="grid" style="position:relative;width:640px;height:340px"></main>
-        <script type="importmap">{"imports":{"@witqq/spreadsheet":"/core.js"}}</script>
-        <script type="module">
-          import { HostedSpreadsheet } from './index.js';
-          window.commands = [];
-          window.ids = [];
-          window.sheet = new HostedSpreadsheet(document.querySelector('main'), {
-            beforeCommit:()=>!window.hold,getEditorLabel:a=>'Edit '+a.rowId+'/'+a.columnId,
-            editable:true,onCommand:(c,id)=>{window.commands.push(c); window.ids.push(id);
-              if(window.offline) throw new Error('Offline')},snapshot:{
-              columns:[{id:'a',title:'Quantity'},{id:'b',title:'Amount'}],
-              rows:[{id:'first',cells:['3','=A1*2']},{id:'next',cells:['5','=B1+1']}],
-              view:{decorators:[{rowId:'first',columnId:'a',progress:0.6,imageUrl:'https://private.example/image'}],
-                conditionalFormatting:[{id:'large',priority:0,range:{startRowId:'first',endRowId:'next',
-                  startColumnId:'b',endColumnId:'b'},condition:{type:'value',operator:'greaterThan',value:5},
-                  style:{bgColor:'#50b090'}}]}
-            }
-          });
-        </script>`,
+test('presence follows actual row, sheet and disjoint selections across different filters',async ({page})=>{
+  await openGrid(page);
+  const result=await page.evaluate(async ()=>{
+    const sheet=window.sheet;
+    const columns=[{id:'a',title:'A'},{id:'b',title:'B'}];
+    const rows=['yes','no','yes'].map((value,i)=>({id:String(i),cells:[value,String(i+1)]}));
+    sheet.applySnapshot({columns,rows});
+    const grid=sheet.engine, selection=grid.getSelectionManager();
+    selection.selectRow(1);
+    const row=window.selected;
+    selection.selectAll();
+    const all=window.selected;
+    selection.selectCell(0,0);
+    selection.addRange(2,1);
+    const disjoint=window.selected;
+    grid.setColumnFilter(0,[{col:0,operator:'contains',value:'yes'}]);
+    selection.selectCell(0,1);
+    selection.extendSelection(1,1);
+    const filtered=window.selected!;
+    grid.clearFilters();
+    selection.selectCell(1,0);
+    sheet.setPresence([{...filtered,clientId:'p',color:'#ff0000',name:'Peer'}]);
+    const visible=async ()=>{
+      await new Promise(requestAnimationFrame);
+      const canvas=grid.getCanvasElement()!,ctx=canvas.getContext('2d')!;
+      return Array.from({length:grid.getDataView().visibleRowCount},(_,i)=>{
+        const {x,y,width}=grid.getLayoutEngine()!.getCellRect(i,1);
+        const [r,g]=ctx.getImageData((x+width/2)*devicePixelRatio,(y+8)*devicePixelRatio,1,1).data;
+        return r-g>25;
       });
-    }
-    if (url.origin === 'https://grid.test' && /^\/[\w.-]+\.js$/.test(url.pathname)) {
-      const path =
-        url.pathname === '/core.js'
-          ? join(dist, '../../core/dist/index.js')
-          : join(dist, url.pathname.slice(1));
-      return route.fulfill({ path, contentType: 'text/javascript' });
-    }
-    unexpected.push(url.href);
-    await route.abort();
+    };
+    const before=await visible();
+    grid.setColumnFilter(1,[{col:1,operator:'contains',value:'1'}]);
+    const hidden=await visible();
+    grid.clearFilters();
+    return {row,all,disjoint,filtered,before,hidden};
   });
-  await page.goto('https://grid.test/');
-  await expect(page.getByRole('grid')).toBeVisible();
+  await page.locator('main').screenshot({path:test.info().outputPath('disjoint-selection.png')});
+  expect(result.row?.ranges).toEqual([{rowIds:['1'],columnIds:['a','b']}]);
+  expect(result.all?.ranges).toEqual([{rowIds:['0','1','2'],columnIds:['a','b']}]);
+  expect(result.disjoint?.ranges).toEqual([{rowIds:['0'],columnIds:['a']},{rowIds:['2'],columnIds:['b']}]);
+  expect(result.filtered?.ranges).toEqual([{rowIds:['0','2'],columnIds:['b']}]);
+  expect(result.before).toEqual([true,false,true]);
+  expect(result.hidden).toEqual([true]);
+});
+
+test('filtering out the selected row reports the new target or an empty selection',async ({page})=>{
+  await openGrid(page);
+  const selection=await page.evaluate(()=>{
+    const sheet=window.sheet;
+    sheet.selectCell({rowId:'first',columnId:'a'});
+    const filter=(value:string)=>sheet.engine.setColumnFilter(0,[{col:0,operator:'contains',value}]);
+    filter('5');
+    const visible=window.selected;
+    filter('none');
+    return [visible,window.selected];
+  });
+  expect(selection).toEqual([{rowId:'next',columnId:'a'},null]);
+});
+
+test('discarded input cannot overwrite a later author through undo or redo',async ({page})=>{
+  await openGrid(page);
+  const grid=page.getByRole('grid');
+  await page.evaluate(()=>{window.offline=true;});
+  await grid.dblclick({position:{x:85,y:47}});
+  await page.locator('textarea').fill('9');
+  await page.locator('textarea').press('Enter');
+  expect(await page.evaluate(()=>{
+    const sheet=window.sheet;
+    const discarded=sheet.discardCommand([...sheet.pendingCommands.keys()][0]);
+    window.offline=false;
+    sheet.applySnapshot({
+      columns:[{id:'a',title:'Quantity'},{id:'b',title:'Amount'}],
+      rows:[{id:'first',cells:['11','=A1*2']},{id:'next',cells:['5','=B1+1']}],
+    });
+    return discarded;
+  })).toBe(true);
+  await grid.press('Control+z');
+  await grid.press('Control+y');
+  expect(await page.evaluate(()=>[window.commands.length,window.sheet.engine.getCell(0,0)?.value])).toEqual([1,11]);
+});
+
+test('a rejected edit leaves undo and redo of an accepted cell available',async ({page})=>{
+  await openGrid(page);
+  const grid=page.getByRole('grid');
+  await page.evaluate(()=>{
+    window.sheet.editCell({rowId:'next',columnId:'a'},'8');
+    window.sheet.commitEditing();
+  });
+  await page.evaluate(()=>{
+    window.sheet.applySnapshot({
+      columns:[{id:'a',title:'Quantity'},{id:'b',title:'Amount'}],
+      rows:[{id:'first',cells:['3','=A1*2']},{id:'next',cells:['8','=B1+1']}],
+    });
+    window.offline=true;
+    window.sheet.editCell({rowId:'first',columnId:'a'},'9');
+    window.sheet.commitEditing();
+  });
+  expect(await page.evaluate(()=>{
+    window.offline=false;
+    return window.sheet.discardCommand([...window.sheet.pendingCommands.keys()][0]);
+  })).toBe(true);
+  await grid.press('Control+z');
+  await grid.press('Control+y');
+  expect(await page.evaluate(()=>window.commands.slice(2))).toEqual(['5','8'].map(value=>({
+    type:'setCells',edits:[{rowId:'next',columnId:'a',value}],
+  })));
+});
+
+test('discarded sorting is absent from both the grid and the next filter',async ({page})=>{
+  await openGrid(page);
+  await page.evaluate(()=>{
+    window.offline=true;
+    window.sheet.engine.sortBy([{col:0,direction:'desc'}]);
+  });
+  const result=await page.evaluate(()=>{
+    const sheet=window.sheet;
+    const discarded=sheet.discardCommand([...sheet.pendingCommands.keys()][0]);
+    window.offline=false;
+    const top=sheet.engine.getCell(0,0)?.value;
+    sheet.engine.setColumnFilter(0,[{col:0,operator:'contains',value:'3'}]);
+    return {discarded,top};
+  });
+  const command=await page.evaluate(()=>window.commands.at(-1));
+  expect({result,command}).toMatchObject({result:{discarded:true,top:3},command:{type:'setView',view:{filter:{text:'3'}}}});
+  expect(command).not.toHaveProperty('view.sort');
+});
+
+test('host-owned grid retains an active draft by ID, calculates, and round-trips an offline workbook', async ({page}) => {
+  const unexpected=await openGrid(page);
   expect(await page.evaluate(() => window.sheet.engine.getCell(1, 1)?.value)).toBe(7);
   const grid = page.getByRole('grid');
   const exchanged = await page.evaluate(async () => {

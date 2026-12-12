@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 
 test.use({hasTouch:true});
 
-test('the official React hosted entry keeps the editor and sends the current callback once', async ({page}) => {
+async function openClient(page: import('@playwright/test').Page) {
   const result = await build({configFile:false,logLevel:'silent',define:{'process.env.NODE_ENV':'"production"'},
     build:{write:false,lib:{entry:resolve('tests/e2e/fixtures/hosted-react.tsx'),formats:['iife'],name:'Consumer'},
       rolldownOptions:{output:{codeSplitting:false}}}});
@@ -16,6 +16,35 @@ test('the official React hosted entry keeps the editor and sends the current cal
   await page.addScriptTag({content:bundle.code});
   const grid=page.getByRole('grid');
   await expect(grid).toHaveCount(1);
+  return grid;
+}
+
+for (const mode of ['Same snapshot','Combined snapshot']) {
+  test(`React applies ${mode} after delivery but preserves pending input on a presence update`,async ({page})=>{
+    const grid=await openClient(page);
+    await page.getByText('Start delayed write').click();
+    await grid.dblclick({position:{x:85,y:47}});
+    const editor=page.locator('textarea');
+    await editor.fill('9');
+    await editor.press('Enter');
+    await page.getByText('Presence').click();
+    await page.getByText('Read cells').click();
+    expect(JSON.parse(await page.locator('output').innerText()).map(Number)).toEqual([9,18]);
+    await page.getByText('Accept',{exact:true}).click();
+    await expect(page.locator('output')).toContainText('"value":"9"');
+    await page.getByText(mode,{exact:true}).click();
+    await page.getByText('Read cells').click();
+    expect(JSON.parse(await page.locator('output').innerText())).toEqual([2,mode==='Same snapshot'?4:6]);
+    await grid.dblclick({position:{x:85,y:47}});
+    await expect(editor).toHaveValue('2');
+    await editor.fill('7');
+    await editor.press('Enter');
+    await expect(page.locator('output')).toContainText('"value":"7"');
+  });
+}
+
+test('the official React hosted entry keeps the editor and sends the current callback once', async ({page}) => {
+  const grid=await openClient(page);
   await grid.tap({position:{x:85,y:47}});
   await expect(page.locator('textarea')).toHaveCount(0);
   await grid.dblclick({position:{x:85,y:47}});

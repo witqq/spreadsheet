@@ -26,10 +26,12 @@ interface CellData {
   readonly value: CellValue;
   readonly displayValue?: string; // Override default formatting
   readonly formula?: string; // Formula expression (e.g. "=SUM(A1:A10)")
+  readonly literalSource?: string; // Escaped text as entered
   readonly style?: CellStyleRef; // Reference to shared style
   readonly type?: CellType; // Cell type for rendering
   readonly metadata?: CellMetadata; // Status, links, comments
   readonly custom?: Record<string, unknown>; // Extensible user data
+  readonly readOnly?: boolean;
 }
 ```
 
@@ -41,6 +43,13 @@ interface CellMetadata {
   readonly errorMessage?: string;
   readonly link?: { url: string; label?: string };
   readonly comment?: string;
+  readonly treeLevel?: number;
+  readonly treeExpanded?: boolean;
+  readonly sortDirection?: 'asc' | 'desc' | 'none';
+  readonly progress?: number;
+  readonly imageUrl?: string;
+  readonly loading?: boolean;
+  readonly [key: string]: unknown;
 }
 ```
 
@@ -322,11 +331,13 @@ interface ClipboardManagerConfig {
   commandManager: CommandManager;
   eventBus: EventBus;
   isEditing: () => boolean;
+  isExactText?: () => boolean;
+  isCellEditable: (row: number, col: number) => boolean;
   onDataChange: () => void;
 }
 ```
 
-Dependencies for copy/cut/paste with TSV and HTML table format support.
+The engine supplies the inline editor's current `exactText` setting through `isExactText`. Standalone clipboard managers default to typed values. See [Copy, Cut & Paste](/guides/clipboard/).
 
 ### FilterEngineConfig
 
@@ -972,13 +983,14 @@ Grid region where the context menu was triggered.
 ```typescript
 interface MenuActionContext {
   readonly row: number;
+  readonly physicalRow?: number;
   readonly col: number;
   readonly region: string;
   readonly engine: SpreadsheetEngine;
 }
 ```
 
-Context passed to context menu item action and visibility callbacks.
+Context passed to context menu callbacks. For a data row, `physicalRow` identifies the source index at menu opening even if sorting changes the visible order.
 
 ### RequiredRule
 

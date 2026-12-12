@@ -54,7 +54,7 @@ export const HostedSpreadsheet = forwardRef<HostedGrid, HostedSpreadsheetProps>(
     latest.current = props;
     try {
       grid.applyProjection({
-        snapshot: props.snapshot === prev.snapshot ? undefined : props.snapshot,
+        snapshot: props.snapshot,
         editable: props.editable, editOnTap: props.editOnTap ?? false,
         presence: props.presence === prev.presence ? undefined : props.presence ?? [],
         theme: props.theme, locale: props.locale, defaultColumnWidth: props.defaultColumnWidth,

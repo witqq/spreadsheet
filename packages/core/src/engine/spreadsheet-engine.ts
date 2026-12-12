@@ -76,7 +76,7 @@ import { CellEditorRegistry } from '../editing/cell-editor-registry';
 import { DatePickerEditor } from '../editing/date-picker-editor';
 import { DateTimeEditor } from '../editing/date-time-editor';
 import { SelectEditor } from '../editing/select-editor';
-import type { CellEditor, CellEditorContext } from '../editing/cell-editor';
+import type { CellEditor, CellEditorCommit, CellEditorContext } from '../editing/cell-editor';
 import type { SpreadsheetLocale } from '../locale/locale-types';
 import { resolveLocale } from '../locale/resolve-locale';
 import type { ResolvedLocale } from '../locale/resolve-locale';
@@ -486,35 +486,11 @@ export class SpreadsheetEngine {
       theme,
       frozenRows: this.config.frozenRows ?? 0,
       frozenColumns: this.config.frozenColumns ?? 0,
-      onCommit: (row, col, oldValue, newValue) => {
-        // Translate logical → physical row for the undoable command
-        const physRow = this.dataView.getPhysicalRow(row);
-        const command = new CellEditCommand(this.cellStore, physRow, col, oldValue, newValue);
-        this.commandManager.execute(command);
-        this.eventBus.emit('commandExecute', { description: command.description });
-
-        const visibleCols = this.config.columns.filter((c) => !c.hidden);
-        const column = visibleCols[col];
-        if (column) {
-          this.eventBus.emit('cellChange', {
-            row,
-            col,
-            value: newValue,
-            column,
-            oldValue,
-            newValue,
-            source: 'edit',
-          });
-        }
-        if (this.dirtyTracker) {
-          this.dirtyTracker.markCellDirty(row, col);
-        }
-        if (this.renderScheduler) {
-          this.renderScheduler.requestRender();
-        }
-      },
+      onCommit: this.commitEditorValue,
       onClose: (reason: EditorCloseReason) => {
-        this.handleEditorClose(reason);
+        // A teardown still notifies draft observers, but must never focus
+        // the scroll container that is about to be removed.
+        if (this.inlineEditor) this.handleEditorClose(reason);
       },
     });
 
@@ -565,6 +541,7 @@ export class SpreadsheetEngine {
       commandManager: this.commandManager,
       eventBus: this.eventBus,
       isEditing: () => this.isEditing,
+      isExactText: () => this.inlineEditor?.exactText ?? false,
       isCellEditable: (row: number, col: number) => this.isCellEditable(row, col),
       onDataChange: () => {
         if (this.dirtyTracker) this.dirtyTracker.markDirty('cell-update');
@@ -922,6 +899,31 @@ export class SpreadsheetEngine {
     this.openCellEditor(event.row, event.col);
   };
 
+  private commitEditorValue: CellEditorCommit = (row, col, oldValue, newValue) => {
+    // The editor and cellChange retain the opening value for conflict checks.
+    // Undo must restore the actual input displaced by this commit.
+    const physicalRow = this.dataView.getPhysicalRow(row);
+    const previous = cellInput(this.cellStore.get(physicalRow, col));
+    const command = new CellEditCommand(this.cellStore, physicalRow, col, previous, newValue);
+    this.commandManager.execute(command);
+    this.eventBus.emit('commandExecute', { description: command.description });
+
+    const column = this.config.columns.filter((c) => !c.hidden)[col];
+    if (column) {
+      this.eventBus.emit('cellChange', {
+        row,
+        col,
+        value: newValue,
+        column,
+        oldValue,
+        newValue,
+        source: 'edit',
+      });
+    }
+    this.dirtyTracker?.markCellDirty(row, col);
+    this.renderScheduler?.requestRender();
+  };
+
   /** Handle editor close: navigate and refocus based on close reason. */
   private handleEditorClose(reason: EditorCloseReason): void {
     // Refocus scroll container for keyboard events
@@ -1040,42 +1042,13 @@ export class SpreadsheetEngine {
         frozenColumns: this.config.frozenColumns ?? 0,
       };
 
-      const commitFn = (r: number, c: number, oldValue: CellValue, newValue: CellValue) => {
-        const pRow = this.dataView.getPhysicalRow(r);
-        // Overlay editors receive the computed value. Preserve its input for undo.
-        const original = r === row && c === col && oldValue === value ? cellInput(cellData) : oldValue;
-        const command = new CellEditCommand(this.cellStore, pRow, c, original, newValue);
-        this.commandManager.execute(command);
-        this.eventBus.emit('commandExecute', { description: command.description });
-
-        const vc = this.config.columns.filter((col) => !col.hidden);
-        const col2 = vc[c];
-        if (col2) {
-          this.eventBus.emit('cellChange', {
-            row: r,
-            col: c,
-            value: newValue,
-            column: col2,
-            oldValue,
-            newValue,
-            source: 'edit',
-          });
-        }
-        if (this.dirtyTracker) {
-          this.dirtyTracker.markCellDirty(r, c);
-        }
-        if (this.renderScheduler) {
-          this.renderScheduler.requestRender();
-        }
-      };
-
       const closeFn = (reason: EditorCloseReason) => {
         this.activeOverlayEditor = null;
         this.handleEditorClose(reason);
       };
 
       this.activeOverlayEditor = editor;
-      editor.open(context, commitFn, closeFn);
+      editor.open(context, this.commitEditorValue, closeFn);
     } else {
       // Fallback: InlineEditor (textarea)
       this.inlineEditor?.open(row, col);
@@ -1238,10 +1211,9 @@ export class SpreadsheetEngine {
     }
 
     // Destroy inline editor
-    if (this.inlineEditor) {
-      this.inlineEditor.destroy();
-      this.inlineEditor = null;
-    }
+    const inlineEditor = this.inlineEditor;
+    this.inlineEditor = null;
+    inlineEditor?.destroy();
 
     // Destroy cell editor registry (all registered editors)
     this.cellEditorRegistry.destroy();
@@ -1333,6 +1305,7 @@ export class SpreadsheetEngine {
     data: ReadonlyArray<ReadonlyArray<CellData | null | undefined>>,
     startRow = 0,
   ): void {
+    this.contextMenuManager?.invalidateRows(startRow, startRow + data.length);
     this.cellStore.bulkLoadCellData(data, startRow);
     if (this.dirtyTracker) this.dirtyTracker.markDirty('full');
     if (this.autoRowSizeManager) {
@@ -2174,9 +2147,13 @@ export class SpreadsheetEngine {
     this.contextMenuManager?.unregisterItem(id);
   }
 
-  /** Add a render layer to the pipeline (appended after existing layers). */
-  addRenderLayer(layer: import('../renderer/render-layer').RenderLayer, _target?: string): void {
-    this.gridRenderer?.addLayer(layer);
+  /** Use 'before-cell-text' for backgrounds, even when the plugin bundles a different core. */
+  addRenderLayer(layer: import('../renderer/render-layer').RenderLayer, target?: string): void {
+    const renderer = this.gridRenderer;
+    if (!renderer) return;
+    const text = target === 'before-cell-text' ? renderer.getLayer(CellTextLayer) : undefined;
+    if (text) renderer.insertLayerBefore(layer, text);
+    else renderer.addLayer(layer);
   }
 
   /** Insert a render layer before an existing layer in the pipeline. */
@@ -2453,6 +2430,7 @@ export class SpreadsheetEngine {
     columnKeys?: ReadonlyArray<string>,
   ): void {
     if (data.length === 0) return;
+    this.contextMenuManager?.invalidateRows(startRow, startRow + data.length);
     const keys = columnKeys ?? this.config.columns.map((col) => col.key);
     const colCount = this.config.columns.length;
     for (let r = startRow; r < startRow + data.length; r++) {
@@ -2476,6 +2454,8 @@ export class SpreadsheetEngine {
 
   /** Update row count across all subsystems. */
   setRowCount(count: number): void {
+    // Row commands and full data replacements may reuse physical indices, even at equal size.
+    this.contextMenuManager?.invalidateRows();
     this.dataView.setTotalRowCount(count);
     this.sortEngine.setTotalRowCount(count);
     this.filterEngine.setTotalRowCount(count);

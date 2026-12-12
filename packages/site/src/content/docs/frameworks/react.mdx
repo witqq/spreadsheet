@@ -26,7 +26,13 @@ export function DocumentTable(props: HostedSpreadsheetProps) {
 }
 ```
 
-Give each document a separate React key. `onPending(command, id)` captures a command synchronously. Resolve `onCommand(command, id)` after the durable writer accepts it. The ref exposes the hosted controller, including `retryCommand(id)`, `editCell(address, value, originalValue)`, `commitEditing()` and Excel import/export.
+Give each document a separate React key. Keep `snapshot` immutable and current. A presence update preserves a pending edit. After the writer accepts it, rendering the same snapshot object again reapplies its sources. For example, if the writer accepts `9` but the next confirmed snapshot contains `2` and `=A1*3`, the grid shows `2` and `6`.
+
+`onPending(command, id)` runs synchronously when the grid creates each command. A dependent `setView` waits for the preceding view change to settle before it gets an ID. Resolve `onCommand(command, id)` after the durable writer accepts it. Pass the full `onSelectionChange` result, including any `ranges`, to peers through `presence` with the participant's ID, name and color.
+
+The ref exposes the [hosted controller](/plugins/overview/#application-owned-documents), including `editCell(address, value, originalValue)` and Excel import/export. To save before unmounting, check that `commitEditing()` succeeds and await `flush()`. If a command remains pending, `flush()` rejects. Use `retryCommand(id)` or `discardCommand(id)` to resolve failures. A retry returns `false` without writing if the requested undo or redo is no longer available.
+
+During progressive loading, retry cell batches after `onReady`. Duplicate requests and stale view commands can return `false` as described in [Recover from a failed write](/plugins/overview/#recover-from-a-failed-write).
 
 Use the draft lifecycle callbacks to retain unfinished text by row and column ID. Returning false from `beforeCommit` keeps the active editor open when its original value conflicts with the latest document. A change to edit rights or document shape can detach the draft. The host can keep the detached text for recovery. `onReady(engine)` supplies the current underlying engine again after a structural rebuild.
 

@@ -30,6 +30,11 @@ export class CommandManager {
   private readonly subscribers = new Set<(command: Command, direction: 'execute' | 'undo' | 'redo') => void>();
   private readonly undoStack: Command[] = [];
   private readonly redoStack: Command[] = [];
+  private readonly pending = new WeakMap<Command,{
+    direction:'execute'|'undo'|'redo';
+    index:number;
+    requested?:'undo'|'redo';
+  }>();
   private readonly historyLimit: number;
   private readonly onAfterExecute?: CommandCallback;
   private readonly onAfterUndo?: CommandCallback;
@@ -47,6 +52,13 @@ export class CommandManager {
   /** Execute a command and push it to the undo stack. Clears redo stack. */
   execute(command: Command): void {
     command.execute();
+    this.recordApplied(command);
+    this.onAfterExecute?.(command);
+    this.subscribers.forEach((handler) => handler(command, 'execute'));
+  }
+
+  /** Remember an already applied change, e.g. after a retried write is accepted. */
+  recordApplied(command: Command): void {
     this.undoStack.push(command);
     this.redoStack.length = 0;
 
@@ -55,14 +67,66 @@ export class CommandManager {
       this.undoStack.shift();
     }
 
-    this.onAfterExecute?.(command);
-    this.subscribers.forEach((handler) => handler(command, 'execute'));
   }
 
-  /** Undo the last command. Returns the undone command, or undefined if stack is empty. */
+  /** Hold a gesture in its original history slot until its writer settles. */
+  hold(command: Command, direction: 'execute'|'undo'|'redo' = 'execute'): void {
+    const source = direction === 'undo' ? this.undoStack : this.redoStack;
+    this.pending.set(command,{ direction, index:source.length });
+  }
+
+  /** The writer refused this transition. The caller restores the cell data.
+   * A refused history move leaves the previously accepted gesture available. */
+  reject(command: Command): 'undo'|'redo'|undefined {
+    const move = this.pending.get(command);
+    if (!move) return;
+    this.pending.delete(command);
+    const from = move.direction === 'undo' ? this.redoStack : this.undoStack;
+    const index = from.indexOf(command);
+    if (index >= 0) from.splice(index,1);
+    if (move.direction === 'execute') return;
+    const to = move.direction === 'undo' ? this.undoStack : this.redoStack;
+    to.splice(move.index,0,command);
+    if (to.length > this.historyLimit) to.shift();
+    return move.direction;
+  }
+
+  /** Resume delivery of a refused move without executing a second gesture.
+   * Never move a different entry if the user has since changed the history. */
+  resumeMove(command: Command, direction: 'undo'|'redo'): boolean {
+    const source = direction === 'undo' ? this.undoStack : this.redoStack;
+    if (source.at(-1) !== command || this.pending.has(command)) return false;
+    source.pop();
+    const target = direction === 'undo' ? this.redoStack : this.undoStack;
+    target.push(command);
+    return true;
+  }
+
+  /** Update a dependent edit in place. Never redirect a delayed undo to another gesture. */
+  release(command: Command, replacement: Command = command): void {
+    const requested = this.pending.get(command)?.requested;
+    this.pending.delete(command);
+    for (const stack of [this.undoStack,this.redoStack]) {
+      const index = stack.indexOf(command);
+      if (index < 0) continue;
+      stack[index] = replacement;
+      if (index !== stack.length - 1) return;
+      if (requested === 'undo' && stack === this.undoStack) this.undo();
+      if (requested === 'redo' && stack === this.redoStack) this.redo();
+      return;
+    }
+  }
+
+  /** Undo the last command. A pending gesture is undone after acceptance. */
   undo(): Command | undefined {
-    const command = this.undoStack.pop();
+    const command = this.undoStack.at(-1);
     if (!command) return undefined;
+    const held = this.pending.get(command);
+    if (held) {
+      held.requested='undo';
+      return undefined;
+    }
+    this.undoStack.pop();
     command.undo();
     this.redoStack.push(command);
     this.onAfterUndo?.(command);
@@ -73,8 +137,14 @@ export class CommandManager {
 
   /** Redo the last undone command. Returns the redone command, or undefined if stack is empty. */
   redo(): Command | undefined {
-    const command = this.redoStack.pop();
+    const command = this.redoStack.at(-1);
     if (!command) return undefined;
+    const held = this.pending.get(command);
+    if (held) {
+      held.requested='redo';
+      return undefined;
+    }
+    this.redoStack.pop();
     command.execute();
     this.undoStack.push(command);
     this.onAfterRedo?.(command);
@@ -103,6 +173,15 @@ export class CommandManager {
 
   get redoCount(): number {
     return this.redoStack.length;
+  }
+
+  /** Drop history invalidated by an external change without executing it. */
+  discardWhere(matches: (command: Command) => boolean): void {
+    for (const stack of [this.undoStack, this.redoStack]) {
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (matches(stack[i])) stack.splice(i, 1);
+      }
+    }
   }
 
   /** Clear both undo and redo stacks. */

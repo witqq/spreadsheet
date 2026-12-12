@@ -31,12 +31,13 @@ function App() {
     const cm = ref.current?.getInstance().getContextMenuManager();
 
     cm?.registerItem({
-      id: 'insert-row-above',
-      label: 'Insert Row Above',
-      shortcut: 'Ctrl+Shift+I',
+      id: 'inspect-row',
+      label: 'Inspect Row',
       contexts: ['cell', 'row-number'],
-      action: (ctx) => {
-        console.log('Insert row above', ctx.row);
+      action: ({ engine, physicalRow }) => {
+        if (physicalRow === undefined) return;
+        const row = engine.getDataView().getLogicalRow(physicalRow);
+        if (row !== undefined) console.log(engine.getCell(row, 0));
       },
     });
 
@@ -52,7 +53,7 @@ function App() {
     });
 
     return () => {
-      cm?.unregisterItem('insert-row-above');
+      cm?.unregisterItem('inspect-row');
       cm?.unregisterItem('format-column');
     };
   }, []);
@@ -83,6 +84,8 @@ Items appear based on their `contexts` array:
 | `getItems` | `() => ReadonlyMap<string, ContextMenuItem>` | Get all registered items |
 | `close` | `() => void` | Programmatically close menu |
 | `isOpen` | `boolean` (getter) | Whether the menu is currently open |
+| `rowsRevision` | `number` (getter) | Compare before and after an asynchronous action to detect invalidated row indices |
+| `invalidateRows` | `(start?: number, endExclusive?: number) => void` | Advance the revision and close a menu targeting the affected physical rows. Defaults to all rows |
 
 ### ContextMenuItem
 
@@ -108,11 +111,21 @@ The callback context passed to `action`, `isDisabled`, and `isVisible`:
 ```typescript
 interface MenuActionContext {
   readonly row: number;
+  readonly physicalRow?: number;
+  readonly clipboardRange?: {
+    readonly physicalRows: readonly number[];
+    readonly startCol: number;
+    readonly endCol: number;
+  } | null;
   readonly col: number;
   readonly region: string;
   readonly engine: SpreadsheetEngine;
 }
 ```
+
+`row` is the visible index when the menu opened. Use `physicalRow` to find that record after a sort. It is absent for targets without a data row. Built-in row actions skip hidden targets. Replacing the target row closes the menu.
+
+`clipboardRange` captures the selected source rows in their original display order. Opening the menu on a cell outside the selection targets that cell. If there is no source range, the menu supplies `null`.
 
 ## Submenus
 

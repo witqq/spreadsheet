@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
-import { BatchCellEditCommand, CellEditCommand, SpreadsheetEngine, cellInput, lightTheme, enLocale } from '@witqq/spreadsheet';
-import type { CellValue, ContextMenuItem, Selection } from '@witqq/spreadsheet';
+import { BatchCellEditCommand, CellEditCommand, ResizeColumnCommand, SpreadsheetEngine, cellInput, lightTheme, enLocale } from '@witqq/spreadsheet';
+import type { CellValue, Command, ContextMenuItem, Selection } from '@witqq/spreadsheet';
 import { ConditionalFormattingPlugin } from '../../conditional-format/src/index';
 import { createContextMenuPlugin } from '../../context-menu/src/index';
 import { DecoratorsPlugin } from '../../decorators/src/index';
@@ -11,6 +11,7 @@ import { parseFormulaNumber } from '../../formula/src/tokenizer';
 import { ProgressiveLoaderPlugin } from '../../progressive-loader/src/index';
 import { RemoteCursorLayer } from '../collaboration/cursor-layer';
 import { checkPresentation, columnWidth, prepareSnapshot } from './prepare-snapshot';
+import { viewChange, type ViewChange } from './view-change';
 import type {
   HostedSpreadsheetOptions,
   HostedSpreadsheetUpdate,
@@ -18,6 +19,7 @@ import type {
   SpreadsheetCommand,
   SpreadsheetDraft,
   SpreadsheetPresence,
+  SpreadsheetRange,
   SpreadsheetSnapshot,
   SpreadsheetViewSettings,
 } from './types';
@@ -45,15 +47,64 @@ function engineValue(text: string | undefined): CellValue {
   return Number.isFinite(n) && String(n) === text ? n : text;
 }
 
-interface Interaction {
+// Swift dictionaries and JS objects can encode identical settings in a
+// different key order. Preserve array order, including sort priorities.
+function viewPayload(view: SpreadsheetViewSettings): string {
+  return JSON.stringify(view, (_key, value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const record = value as Record<string,unknown>;
+    return Object.fromEntries(Object.keys(record).sort().map(key=>[key,record[key]]));
+  });
+}
+
+interface StableSelection {
   type: Selection['type'];
   active?: SpreadsheetAddress;
   anchor?: SpreadsheetAddress;
-  ranges: { start: SpreadsheetAddress; end: SpreadsheetAddress }[];
+  ranges: SpreadsheetRange[];
+}
+
+// Sort only the resolved positions. Hidden or deleted records leave holes,
+// which must not be filled by extending a rectangle between two endpoints.
+function runs(ids: readonly string[], index: (id:string)=>number|undefined) {
+  const positions = new Set<number>();
+  for (const id of ids) {
+    const position = index(id);
+    if (position !== undefined) positions.add(position);
+  }
+  const result: {start:number;end:number}[] = [];
+  for (const position of [...positions].sort((a,b)=>a-b)) {
+    const last = result.at(-1);
+    if (last && last.end + 1 === position) last.end = position;
+    else result.push({start:position,end:position});
+  }
+  return result;
+}
+
+interface Interaction extends StableSelection {
   draft?: SpreadsheetDraft;
+  caret?: { start:number; end:number; direction:'forward'|'backward'|'none' };
   scroll: { x: number; y: number };
   focused: boolean;
 }
+
+interface CellWrite {
+  batchId: string;
+  key: string;
+  rowId: string;
+  columnId: string;
+  value: string;
+  before: CellValue;
+  confirmed: string;
+}
+
+interface WriteBatch {
+  grid: SpreadsheetEngine;
+  entry?: Command;
+  edits: CellWrite[];
+  rebuild: boolean;
+}
+
 
 /** A grid whose application owns persistent content, identity and transport. */
 export class HostedSpreadsheet {
@@ -68,8 +119,23 @@ export class HostedSpreadsheet {
   private applying = false;
   private disposed = false;
   private readonly pending = new Map<string, SpreadsheetCommand>();
+  private readonly scheduled = new Set<string>();
   private readonly inFlight = new Set<string>();
-  private readonly optimisticCells = new Map<string, string>();
+  private readonly deliveries = new Set<Promise<boolean>>();
+  private readonly batches = new Map<string,WriteBatch>();
+  private readonly optimisticCells = new Map<string, CellWrite[]>();
+  // A row may not exist in the engine yet when its command settles.
+  private readonly settledDuringLoad = new Map<string,CellValue>();
+  private cellDelivery?: Promise<boolean>;
+  // The host persists complete views. Only materialize a dependent command
+  // after its predecessor settles, so a failed sort cannot hitch a ride on a filter.
+  private readonly viewChanges: ViewChange[] = [];
+  private readonly viewIntents = new WeakMap<SpreadsheetCommand,ViewChange>();
+  private viewDelivery?: string;
+  private acceptedView?: SpreadsheetViewSettings;
+  private readonly failed = new Map<string,{entry:Command;direction:'undo'|'redo'}|undefined>();
+  private readonly localRows = new Set<string>();
+  private selection?: StableSelection;
   private view: SpreadsheetViewSettings = {};
   private generation = 0;
   private restoring?: Interaction;
@@ -122,35 +188,96 @@ export class HostedSpreadsheet {
     if (row !== undefined) return { row, col };
   }
 
-  private send(command: SpreadsheetCommand): void {
-    if (!this.options.editable || this.applying || this.loading || this.disposed) return;
+  private send(command: SpreadsheetCommand, historyEntry?: Command, direction?: 'execute'|'undo'|'redo'): void {
+    // View gestures were admitted before the reload. Their delivery depends
+    // on the writer's previous answer, not on completion of canvas painting.
+    if (!this.options.editable || this.disposed || (command.type !== 'setView' && (this.applying || this.loading))) return;
     // Finish the engine's gesture before a synchronous host can apply its acknowledgement.
     const id = documentId();
     this.pending.set(id, command);
-    if (command.type === 'setCells') for (const edit of command.edits)
-      this.optimisticCells.set(JSON.stringify([edit.rowId, edit.columnId]), id);
+    if (command.type === 'setCells') this.startBatch(id,command,historyEntry,direction);
+    if (command.type === 'setView') {
+      this.viewDelivery = id;
+      this.viewIntents.set(command,this.viewChanges[0]);
+    }
+    this.schedule(id);
     this.options.onPending?.(command, id);
-    queueMicrotask(() => {
-      void this.retryCommand(id);
-    });
   }
 
-  async retryCommand(id: string): Promise<boolean> {
+  private schedule(id: string): Promise<boolean> {
+    this.scheduled.add(id);
+    const cells = this.pending.get(id)?.type === 'setCells';
+    const previous = cells ? this.cellDelivery : undefined;
+    const request = this.trackDelivery((previous ?? Promise.resolve()).then(()=>this.deliver(id)));
+    if (cells) {
+      this.cellDelivery = request;
+      const done = () => { if (this.cellDelivery === request) this.cellDelivery = undefined; };
+      request.then(done,done);
+    }
+    return request;
+  }
+
+  private trackDelivery(request: Promise<boolean>): Promise<boolean> {
+    this.deliveries.add(request);
+    const done = () => this.deliveries.delete(request);
+    request.then(done,done);
+    return request;
+  }
+
+  /** Wait until all scheduled writes and dependent gestures have settled. */
+  async flush(): Promise<void> {
+    while (this.deliveries.size) await Promise.all([...this.deliveries]);
+    if (this.pending.size) throw new Error('Pending spreadsheet commands require acknowledgement');
+  }
+
+  retryCommand(id: string): Promise<boolean> {
+    if (!this.pending.has(id) || this.scheduled.has(id) || this.inFlight.has(id) || this.disposed || !this.options.editable)
+      return Promise.resolve(false);
+    const command = this.pending.get(id)!;
+    // A retry needs a fresh undo basis. Before onReady the physical row
+    // may not exist yet, even if its ID is already present in the snapshot.
+    if (command.type === 'setCells' && this.loading) return Promise.resolve(false);
+    const failed = this.failed.get(id);
+    if (command.type === 'setView') {
+      if (this.viewDelivery) return Promise.resolve(false);
+      const base = this.acceptedView ?? this.snapshot.view ?? {};
+      const change = this.viewIntents.get(command);
+      // Reusing an operation ID requires exactly the original payload. A
+      // newer setting owned by another user must survive this retry too.
+      if (!change || viewPayload(change(base)) !== viewPayload(command.view)) return Promise.resolve(false);
+      this.viewChanges.push(change);
+      this.viewDelivery = id;
+      this.failed.delete(id);
+      this.refreshView(base);
+    }
+    if (command.type === 'setCells' && this.failed.has(id)) {
+      const move = failed;
+      if (move && !this.grid.getCommandManager().resumeMove(move.entry,move.direction)) return Promise.resolve(false);
+      this.failed.delete(id);
+      this.startBatch(id,command,move?.entry,move?.direction);
+    }
+    return this.schedule(id);
+  }
+
+  private async deliver(id: string): Promise<boolean> {
+    this.scheduled.delete(id);
     const command = this.pending.get(id);
     if (!command || this.inFlight.has(id) || this.disposed || !this.options.editable) return false;
     this.inFlight.add(id);
     try {
       await this.options.onCommand(command, id);
-      this.finishOptimisticCells(command,id,false);
-      this.pending.delete(id);
-      return true;
     } catch (error) {
-      this.finishOptimisticCells(command,id,true);
+      this.failed.set(id,undefined);
+      this.finishDelivery(command,id,true);
       this.options.onCommandError?.(error, command, id);
       return false;
     } finally {
       this.inFlight.delete(id);
     }
+    this.failed.delete(id);
+    this.pending.delete(id);
+    this.finishDelivery(command,id,false);
+    return true;
   }
 
   setEditable(editable: boolean): void {
@@ -179,33 +306,114 @@ export class HostedSpreadsheet {
   discardCommand(id: string): boolean {
     const command = this.pending.get(id);
     if (!command || this.inFlight.has(id)) return false;
-    this.finishOptimisticCells(command,id,true);
+    if (!this.failed.delete(id)) this.finishDelivery(command,id,true);
     return this.pending.delete(id);
   }
 
-  private finishOptimisticCells(command: SpreadsheetCommand, id: string, rollback: boolean): void {
-    if (command.type !== 'setCells') return;
-    let restored = false;
-    for (const edit of command.edits) {
+  private startBatch(id: string, command: Extract<SpreadsheetCommand,{type:'setCells'}>, entry?: Command, direction: 'execute'|'undo'|'redo' = 'execute'): void {
+    const store = this.grid.getCellStore();
+    const changes = entry instanceof CellEditCommand || entry instanceof BatchCellEditCommand ? entry.affectedCells : [];
+    const edits = command.edits.flatMap((edit,index)=>{
+      const row = this.rowIndices.get(edit.rowId), col = this.columnIndices.get(edit.columnId);
+      if (row === undefined || col === undefined) return [];
       const key = JSON.stringify([edit.rowId,edit.columnId]);
-      if (this.optimisticCells.get(key) !== id) continue;
-      this.optimisticCells.delete(key);
-      if (!rollback || this.disposed || this.loading) continue;
-      const r = this.rowIndices.get(edit.rowId), c = this.columnIndices.get(edit.columnId);
-      if (r === undefined || c === undefined) continue;
-      const value = engineValue(this.snapshot.rows[r].cells[c]);
-      const store = this.grid.getCellStore(), current = store.get(r,c);
-      if (cellInput(current) === value) continue;
-      store.setInput(r,c,value);
-      restored = true;
+      const change = changes[index];
+      const before = change
+        ? engineValue(sourceText(direction === 'undo' ? change.newValue : change.oldValue))
+        : cellInput(store.get(row,col));
+      const write = {...edit,batchId:id,key,before,confirmed:this.snapshot.rows[row].cells[col] ?? ''};
+      this.localRows.add(edit.rowId);
+      const queue = this.optimisticCells.get(key) ?? [];
+      queue.push(write);
+      this.optimisticCells.set(key,queue);
+      return [write];
+    });
+    const manager = this.grid.getCommandManager();
+    if (!entry && edits.length) {
+      // Reserve the retry's position now, before another gesture can arrive.
+      entry = new BatchCellEditCommand(store,edits.map(edit=>({
+        row:this.rowIndices.get(edit.rowId)!, col:this.columnIndices.get(edit.columnId)!,
+        oldValue:edit.before, newValue:engineValue(edit.value),
+      })));
+      manager.recordApplied(entry);
     }
-    if (restored) {
-      this.applying = true;
-      try {
-        this.grid.removePlugin('formula');
-        this.installFormulas();
-        this.grid.requestRender();
-      } finally { this.applying = false; }
+    if (entry) manager.hold(entry,direction);
+    this.batches.set(id,{grid:this.grid,entry,edits,rebuild:false});
+  }
+
+  private invalidateHistory(cells: Set<string>): void {
+    if (!cells.size) return;
+    const waiting = new Set([...this.batches.values()].map(batch=>batch.entry));
+    this.grid.getCommandManager().discardWhere(command =>
+      !waiting.has(command) &&
+      (command instanceof CellEditCommand || command instanceof BatchCellEditCommand) &&
+      command.affectedCells.some(({row,col})=>cells.has(row+':'+col)));
+  }
+
+  private finishDelivery(command: SpreadsheetCommand, id: string, rollback: boolean): void {
+    if (command.type === 'setView' && this.viewDelivery === id) {
+      this.viewDelivery = undefined;
+      const change = this.viewChanges.shift()!;
+      if (!this.disposed && this.options.editable) {
+        // The host may have confirmed the gesture alongside changes from a
+        // collaborator. Carry forward only our intent on that latest base.
+        const latest = this.acceptedView ?? this.snapshot.view ?? {};
+        if (!rollback) this.acceptedView = change(latest);
+        const base = this.acceptedView ?? latest;
+        if (rollback) this.refreshView(base);
+        this.sendNextView(base);
+      }
+    }
+    if (command.type !== 'setCells') return;
+    const batch = this.batches.get(id);
+    if (!batch) return;
+    this.batches.delete(id);
+    const invalid = new Set<string>();
+    const settled = new Map<string,CellValue>();
+    const edits = [];
+    const manager = this.grid.getCommandManager();
+    if (rollback && batch.entry) {
+      const direction = manager.reject(batch.entry);
+      if (direction && this.failed.has(id)) this.failed.set(id,{entry:batch.entry,direction});
+    }
+    for (const edit of batch.edits) {
+      const queue = this.optimisticCells.get(edit.key)!;
+      const index = queue.indexOf(edit);
+      const successor = queue[index+1];
+      const previous = queue[index-1];
+      queue.splice(index,1);
+      if (!queue.length) this.optimisticCells.delete(edit.key);
+      const row = this.rowIndices.get(edit.rowId), col = this.columnIndices.get(edit.columnId);
+      if (row === undefined || col === undefined || this.disposed || !this.options.editable) continue;
+      const confirmed = this.snapshot.rows[row].cells[col] ?? '';
+      const external = !previous && confirmed !== edit.confirmed && confirmed !== edit.value &&
+        confirmed !== sourceText(edit.before);
+      const next = previous ? engineValue(previous.value) :
+        external ? engineValue(confirmed) : rollback ? edit.before : engineValue(edit.value);
+      const address = row+':'+col;
+      if (external) invalid.add(address);
+      if (!successor) {
+        this.localRows.add(edit.rowId);
+        settled.set(address,next);
+        if (rollback || external) this.grid.getChangeTracker().resetCell(row,col);
+      } else {
+        // Only the immediate successor inherits this result. A third gesture
+        // is based on the second one, even if all three share a single cell.
+        successor.confirmed = confirmed;
+        if (external || sourceText(successor.before) !== sourceText(next)) {
+          successor.before = next;
+          this.batches.get(successor.batchId)!.rebuild = true;
+        }
+      }
+      edits.push({row,col,oldValue:edit.before,newValue:next});
+    }
+    this.invalidateHistory(invalid);
+    if (this.loading) {
+      for (const [address,value] of settled) this.settledDuringLoad.set(address,value);
+    } else if (settled.size) this.updateCells(this.snapshot,settled);
+    if (!rollback && !invalid.size && batch.grid === this.grid && edits.length && batch.entry) {
+      const replacement = batch.rebuild ? new BatchCellEditCommand(this.grid.getCellStore(),edits) : batch.entry;
+      manager.release(batch.entry,replacement);
     }
   }
 
@@ -226,13 +434,29 @@ export class HostedSpreadsheet {
     const requestedWidth = 'defaultColumnWidth' in update
       ? columnWidth(update.defaultColumnWidth === undefined ? 128 : update.defaultColumnWidth) : undefined;
     const width = requestedWidth !== (this.options.defaultColumnWidth ?? 128) ? requestedWidth : undefined;
-    const prepared = update.snapshot !== undefined || editable !== this.options.editable
-      ? prepareSnapshot(snapshot,this.options.resolveImage) : undefined;
+    const validating = snapshot !== this.snapshot || editable !== this.options.editable;
+    // Validate the actual host document before a pending change can mask any of its settings.
+    const confirmed = validating ? prepareSnapshot(snapshot,this.options.resolveImage) : undefined;
+    const view = editable ? this.projectView(snapshot.view ?? {}) : snapshot.view ?? {};
+    const prepared = editable && this.viewChanges.length && validating
+      ? prepareSnapshot({...snapshot,view},this.options.resolveImage)
+      : confirmed ?? (update.snapshot && JSON.stringify(this.view) !== JSON.stringify(view)
+          ? prepareSnapshot(snapshot,this.options.resolveImage)
+          : update.snapshot && this.localRows.size ? this.prepared : undefined);
     // All document and configuration inputs have been prepared. Start the visible update here.
     this.options.editable = editable;
+    if (!editable) {
+      this.viewChanges.length = 0;
+      this.viewDelivery = undefined;
+      this.acceptedView = undefined;
+    }
     if (width !== undefined) this.options.defaultColumnWidth = width;
     if (update.editOnTap !== undefined) this.options.editOnTap = update.editOnTap;
-    if (prepared) this.renderSnapshot(snapshot,prepared);
+    if (update.snapshot) {
+      this.acceptedView = undefined;
+      this.settledDuringLoad.clear();
+    }
+    if (prepared) this.renderSnapshot(snapshot,prepared,view);
     if (width !== undefined) this.setDefaultColumnWidth(width);
     if ('theme' in update && update.theme !== this.options.theme) {
       this.options.theme = update.theme;
@@ -246,10 +470,10 @@ export class HostedSpreadsheet {
     if (update.presence !== undefined) this.renderPresence(update.presence);
   }
 
-  private renderSnapshot(snapshot: SpreadsheetSnapshot, prepared: ReturnType<typeof prepareSnapshot>): void {
+  private renderSnapshot(snapshot: SpreadsheetSnapshot, prepared: ReturnType<typeof prepareSnapshot>, view: SpreadsheetViewSettings): void {
     this.prepared = prepared;
     if (this.grid && this.sameShape(snapshot)) {
-      this.updateCells(snapshot);
+      this.updateCells(snapshot,undefined,view);
       return;
     }
     if (this.grid && !this.loading) this.restoring = this.captureInteraction();
@@ -257,7 +481,12 @@ export class HostedSpreadsheet {
     const generation = ++this.generation;
     this.grid?.destroy();
     this.snapshot = snapshot;
-    this.view = snapshot.view ?? {};
+    this.localRows.clear();
+    this.settledDuringLoad.clear();
+    if (this.options.editable) {
+      for (const writes of this.optimisticCells.values()) this.localRows.add(writes[0].rowId);
+    }
+    this.view = view;
     this.rowIndices = prepared.rows;
     this.columnIndices = prepared.columns;
     const columns = snapshot.columns.map(({ id, title }, col) => ({
@@ -285,19 +514,30 @@ export class HostedSpreadsheet {
     this.cursorLayer = new RemoteCursorLayer();
     grid.addRenderLayer(this.cursorLayer);
 
-    const rowData = (index: number) =>
-      Object.fromEntries(
-        columns.map(({ key }, col) => [key, engineValue(this.snapshot.rows[index].cells[col])]),
-      );
+    const rowData = (index: number) => {
+      const row = this.snapshot.rows[index];
+      const local = this.localRows.has(row.id);
+      return Object.fromEntries(columns.map(({ key }, col) => {
+        const pending = local ? this.optimisticCells.get(JSON.stringify([row.id,key]))?.at(-1) : undefined;
+        return [key,engineValue(pending?.value ?? row.cells[col])];
+      }));
+    };
     const finish = () => {
       if (this.disposed || generation !== this.generation) return;
       this.applying = true;
+      if (this.loading) this.restoreWidths();
       this.loading = false;
+      for (const [address,value] of this.settledDuringLoad) {
+        const [row,col] = address.split(':').map(Number);
+        grid.getCellStore().setInput(row,col,value);
+      }
+      this.settledDuringLoad.clear();
       grid.getScrollContainer()!.inert = false;
       grid.getScrollContainer()!.setAttribute('aria-rowcount', String(snapshot.rows.length));
       this.installFormulas();
       this.applyView();
       if (this.restoring) this.restoreInteraction(this.restoring);
+      else this.selection = this.captureSelection();
       this.restoring = undefined;
       this.renderPresence(this.cursors);
       this.applying = false;
@@ -330,47 +570,87 @@ export class HostedSpreadsheet {
       prior.rows.every((row, i) => row.id === next.rows[i].id) &&
       prior.columns.every(
         (column, i) => column.id === next.columns[i].id && column.title === next.columns[i].title,
-      ) &&
-      JSON.stringify(prior.view?.widths) === JSON.stringify(next.view?.widths)
+      )
     );
   }
 
-  private captureInteraction(): Interaction {
+  private captureSelection() {
     const selection = this.grid.getSelection();
-    const editor = this.grid.getInlineEditor();
-    const address = editor?.isEditing && this.draftAddress;
-    const scroll = this.grid.getScrollManager();
     const active = selection.activeCell,
       anchor = selection.anchorCell;
     return {
       type: selection.type,
       active: this.logicalAddress(active.row, active.col),
       anchor: this.logicalAddress(anchor.row, anchor.col),
-      ranges: selection.ranges.flatMap((r) => {
-        const start = this.logicalAddress(r.startRow, r.startCol);
-        const end = this.logicalAddress(r.endRow, r.endCol);
-        return start && end ? [{ start, end }] : [];
+      ranges: selection.ranges.flatMap(({startRow,endRow,startCol,endCol}) => {
+        const rowIds: string[] = [];
+        for (let row=startRow; row<=endRow; row++) {
+          const record = this.snapshot.rows[this.grid.getDataView().getPhysicalRow(row)];
+          if (record) rowIds.push(record.id);
+        }
+        const columnIds = this.snapshot.columns.slice(startCol,endCol+1).map(column=>column.id);
+        return rowIds.length && columnIds.length ? [{rowIds,columnIds}] : [];
       }),
+    };
+  }
+
+  private captureInteraction(): Interaction {
+    const editor = this.grid.getInlineEditor();
+    const address = editor?.isEditing && this.draftAddress;
+    const active = document.activeElement;
+    const caret = address && active instanceof HTMLTextAreaElement && this.container.contains(active)
+      ? { start:active.selectionStart, end:active.selectionEnd, direction:active.selectionDirection } : undefined;
+    const scroll = this.grid.getScrollManager();
+    return {
+      ...this.captureSelection(),
+      caret,
       draft: address ? { ...address, value: editor!.draftText ?? '',originalValue:sourceText(editor!.input!.originalValue) } : undefined,
       scroll: { x: scroll?.scrollX ?? 0, y: scroll?.scrollY ?? 0 },
       focused: this.container.contains(document.activeElement),
     };
   }
 
+  private visibleRanges(ranges: readonly SpreadsheetRange[]) {
+    const view = this.grid.getDataView();
+    return ranges.flatMap(range=>{
+      const rows = runs(range.rowIds,id=>{
+        const physical=this.rowIndices.get(id);
+        return physical === undefined ? undefined : view.getLogicalRow(physical);
+      });
+      const columns = runs(range.columnIds,id=>this.columnIndices.get(id));
+      return rows.flatMap(({start:startRow,end:endRow})=>columns.map(({start:startCol,end:endCol})=>
+        ({startRow,endRow,startCol,endCol})));
+    });
+  }
+
+  private restoreSelection(state: StableSelection): void {
+    const { grid } = this;
+    const ranges = this.visibleRanges(state.ranges);
+    const first = ranges[0];
+    const activeCell = (state.active && this.location(state.active)) ??
+      (first && {row:first.startRow,col:first.startCol});
+    const anchorCell = (state.anchor && this.location(state.anchor)) ?? activeCell;
+    if (activeCell && anchorCell) {
+      grid.getSelectionManager().restore({ activeCell, anchorCell, ranges, type: state.type });
+    } else if (grid.getDataView().visibleRowCount && this.snapshot.columns.length) {
+      const position = grid.getSelection().activeCell;
+      grid.getSelectionManager().selectCell(position.row,position.col);
+    } else {
+      grid.getSelectionManager().restore({...grid.getSelection(),ranges:[]});
+    }
+    this.selection = this.captureSelection();
+    if (JSON.stringify(this.selection.active) !== JSON.stringify(state.active) ||
+        JSON.stringify(this.selection.anchor) !== JSON.stringify(state.anchor) ||
+        JSON.stringify(this.selection.ranges) !== JSON.stringify(state.ranges)) this.reportSelection();
+  }
+
   private restoreInteraction(state: Interaction): void {
     const { grid } = this;
-    const activeCell = state.active && this.location(state.active);
-    const anchorCell = state.anchor && this.location(state.anchor);
-    if (activeCell && anchorCell) {
-      const ranges = state.ranges.flatMap((r) => {
-        const start = this.location(r.start),
-          end = this.location(r.end);
-        return start && end
-          ? [{ startRow: start.row, startCol: start.col, endRow: end.row, endCol: end.col }]
-          : [];
-      });
-      grid.getSelectionManager().restore({ activeCell, anchorCell, ranges, type: state.type });
-    }
+    // A draft can stay open while the user types elsewhere. A progressive
+    // reload may also have yielded focus to another control since capture.
+    const active = document.activeElement;
+    const restoreFocus = state.focused && (!active || active === document.body || this.container.contains(active));
+    this.restoreSelection(state);
     const scroll = grid.getScrollManager();
     if (scroll && (scroll.scrollX !== state.scroll.x || scroll.scrollY !== state.scroll.y)) {
       grid.scrollTo(state.scroll.x, state.scroll.y);
@@ -381,21 +661,28 @@ export class HostedSpreadsheet {
       const pos = this.location(draft);
       if (this.rowIndices.has(draft.rowId) && this.columnIndices.has(draft.columnId) && this.options.editable) {
         this.draftAddress = {rowId:draft.rowId,columnId:draft.columnId};
-        if (!editor?.isEditing) editor?.open(pos?.row ?? 0,pos?.col ?? 0,draft.value,draft.originalValue);
+        if (!editor?.isEditing) {
+          editor?.open(pos?.row ?? 0,pos?.col ?? 0,draft.value,draft.originalValue,restoreFocus && !!state.caret);
+          const field = document.activeElement;
+          if (state.caret && field instanceof HTMLTextAreaElement && this.container.contains(field)) {
+            field.setSelectionRange(state.caret.start,state.caret.end,state.caret.direction);
+          }
+        }
         editor?.relocate(pos);
       } else {
         editor?.cancelAndClose('programmatic');
         this.draftAddress=undefined;
         this.options.onDetachedDraft?.(draft);
       }
-    } else if (state.focused) {
+    } else if (restoreFocus) {
       grid.getScrollContainer()?.focus({ preventScroll: true });
     }
   }
 
-  private updateCells(next: SpreadsheetSnapshot): void {
+  private updateCells(next: SpreadsheetSnapshot, settled?: Map<string,CellValue>, view = this.view): void {
     const previous = this.snapshot;
-    const viewChanged = JSON.stringify(this.view) !== JSON.stringify(next.view ?? {});
+    const widthsChanged = JSON.stringify(this.view.widths) !== JSON.stringify(view.widths);
+    const viewChanged = JSON.stringify(this.view) !== JSON.stringify(view);
     const ordered = !!(this.view.sort?.length || this.view.filter || this.view.filters?.length);
     const interaction =
       !this.loading && (viewChanged || ordered) ? this.captureInteraction() : undefined;
@@ -403,19 +690,38 @@ export class HostedSpreadsheet {
     const store = this.grid.getCellStore();
     const loaded = this.loading ? this.grid.getRowCount() : next.rows.length;
     let changed = false;
+    const inputsChanged = this.localRows.size > 0;
+    const invalid = new Set<string>();
     for (let row = 0; row < loaded; row++) {
       const prior = previous.rows[row].cells,
         cells = next.rows[row].cells;
-      if (prior === cells) continue;
+      const local = this.localRows.has(next.rows[row].id);
+      if (!local && prior === cells) continue;
+      let outstanding = false;
       for (let col = 0; col < next.columns.length; col++) {
-        if (prior[col] === cells[col]) continue;
+        if (!local && prior[col] === cells[col]) continue;
+        if (settled && !settled.has(row+':'+col)) continue;
         const old = store.get(row, col);
-        store.set(row, col, { value: engineValue(cells[col]), metadata: old?.metadata });
+        const current = cellInput(old);
+        if (!settled && local && this.optimisticCells.size &&
+            this.optimisticCells.has(JSON.stringify([next.rows[row].id,next.columns[col].id]))) {
+          outstanding = true;
+          continue;
+        }
+        const value = settled ? settled.get(row+':'+col)! : engineValue(cells[col]);
+        if (current === value) continue;
+        if (!settled && sourceText(current) !== sourceText(value)) {
+          invalid.add(row+':'+col);
+          this.grid.getChangeTracker().resetCell(row,col);
+        }
+        store.setInput(row,col,value);
         changed = true;
       }
+      if (!settled && !outstanding) this.localRows.delete(next.rows[row].id);
     }
+    this.invalidateHistory(invalid);
     this.snapshot = next;
-    this.view = next.view ?? {};
+    this.view = view;
     if (this.loading) return; // The active loader reads remaining rows from this.snapshot.
     if (changed || JSON.stringify(previous.calculation) !== JSON.stringify(next.calculation)) {
       for (const address of previous.calculation?.errors ?? []) {
@@ -427,7 +733,8 @@ export class HostedSpreadsheet {
       this.grid.removePlugin('formula');
       this.installFormulas();
     }
-    if (viewChanged || (ordered && changed)) {
+    if (viewChanged || (ordered && (changed || inputsChanged || previous.calculation !== next.calculation))) {
+      if (widthsChanged) this.restoreWidths();
       for (const cell of previous.view?.decorators ?? []) {
         const r = this.rowIndices.get(cell.rowId),
           c = this.columnIndices.get(cell.columnId);
@@ -512,6 +819,28 @@ export class HostedSpreadsheet {
     });
   }
 
+  private reportSelection(): void {
+    const address = this.selection?.active, anchor = this.selection?.anchor;
+    const multiple = address && anchor && (address.rowId !== anchor.rowId || address.columnId !== anchor.columnId);
+    const ranges = this.selection?.ranges ?? [];
+    const includeRanges = ranges.length > 1 || ranges.some(r => r.rowIds.length > 1 || r.columnIds.length > 1);
+    this.options.onSelectionChange?.(address ? {
+      ...address,
+      ...(multiple ? {endRowId:anchor.rowId,endColumnId:anchor.columnId} : {}),
+      ...(includeRanges ? {ranges} : {}),
+    } : null);
+  }
+
+  private remapSelection(): void {
+    // The engine publishes sort/filter events after it has replaced the row mapping.
+    this.applying = true;
+    try {
+      if (this.selection) this.restoreSelection(this.selection);
+      if (this.draftAddress) this.grid.getInlineEditor()?.relocate(this.location(this.draftAddress));
+      this.renderPresence(this.cursors);
+    } finally { this.applying = false; }
+  }
+
   private observe(): void {
     const grid = this.grid;
     grid.getCommandManager().subscribe((cmd, direction) => {
@@ -522,38 +851,28 @@ export class HostedSpreadsheet {
           ? [{ ...address, value: sourceText(direction === 'undo' ? oldValue : newValue) }]
           : [];
       });
-      if (edits.length) this.send({ type: 'setCells', edits });
+      if (edits.length) this.send({ type: 'setCells', edits },cmd,direction);
     });
-    grid.on('selectionChange', ({ selection }) => {
+    grid.on('selectionChange', () => {
       if (this.applying) return;
-      const address = this.logicalAddress(selection.activeCell.row, selection.activeCell.col);
-      const anchor = this.logicalAddress(selection.anchorCell.row, selection.anchorCell.col);
-      const multiple = address && anchor && (address.rowId !== anchor.rowId || address.columnId !== anchor.columnId);
-      this.options.onSelectionChange?.(multiple
-        ? {...address, endRowId:anchor.rowId, endColumnId:anchor.columnId} : address ?? null);
+      this.selection = this.captureSelection();
+      this.reportSelection();
     });
     grid.on('sortChange', ({ sortColumns }) => {
       if (this.applying) return;
-      if (this.draftAddress) grid.getInlineEditor()?.relocate(this.location(this.draftAddress));
-      this.changeView({
-        ...this.view,
-        sort: sortColumns.map(({ col, direction }) => ({
-          columnId: this.snapshot.columns[col].id,
-          direction,
-        })),
-      });
-      this.renderPresence(this.cursors);
+      this.remapSelection();
+      const sort = sortColumns.map(({col,direction})=>({columnId:this.snapshot.columns[col].id,direction}));
+      this.changeView({...this.view,sort});
     });
     grid.on('columnResizeEnd', ({ colIndex, newWidth }) => {
       const columnId = this.snapshot.columns[colIndex]?.id;
       if (!columnId) return;
-      const widths = (this.view.widths ?? []).filter((w) => w.columnId !== columnId);
-      this.changeView({ ...this.view, widths: [...widths, { columnId, pixels: newWidth }] });
+      const widths = (this.view.widths ?? []).filter(w=>w.columnId !== columnId);
+      this.changeView({...this.view,widths:[...widths,{columnId,pixels:newWidth}]});
     });
     grid.on('filterChange', () => {
       if (this.applying) return;
-      if (this.draftAddress) grid.getInlineEditor()?.relocate(this.location(this.draftAddress));
-      const { filter: _filter, filters: _filters, ...other } = this.view;
+      this.remapSelection();
       const filters = grid
         .getFilterEngine()
         .conditions.map(({ col, operator, value, valueTo, values }) => ({
@@ -563,17 +882,8 @@ export class HostedSpreadsheet {
           valueTo: filterValue(valueTo),
           values: values?.map((v) => filterValue(v) ?? null),
         }));
-      const first = filters[0];
-      if (
-        filters.length === 1 &&
-        first.operator === 'contains' &&
-        typeof first.value === 'string'
-      ) {
-        this.changeView({ ...other, filter: { columnId: first.columnId, text: first.value } });
-      } else {
-        this.changeView({ ...other, filters });
-      }
-      this.renderPresence(this.cursors);
+      const {filter: _filter,...other} = this.view;
+      this.changeView({...other,filters});
     });
     grid.on('linkClick', (...args) => {
       const cell = args[0] as { row: number; col: number };
@@ -585,9 +895,35 @@ export class HostedSpreadsheet {
     });
   }
 
-  private changeView(view: SpreadsheetViewSettings): void {
-    this.view = view;
-    this.send({ type: 'setView', view });
+  private projectView(base: SpreadsheetViewSettings): SpreadsheetViewSettings {
+    return this.viewChanges.reduce((view,change)=>change(view),base);
+  }
+
+  private restoreWidths(): void {
+    this.grid.getCommandManager().discardWhere(cmd => cmd instanceof ResizeColumnCommand);
+    this.grid.applyColumnWidths(new Map(this.snapshot.columns.map((_,col) =>
+      [col,this.prepared.widths.get(col) ?? this.options.defaultColumnWidth ?? 128])));
+  }
+
+  private refreshView(base: SpreadsheetViewSettings): void {
+    const view = this.projectView(base);
+    this.prepared = prepareSnapshot({...this.snapshot,view},this.options.resolveImage);
+    this.updateCells(this.snapshot,new Map(),view);
+  }
+
+  private sendNextView(base: SpreadsheetViewSettings): void {
+    const change = this.viewChanges[0];
+    if (change && !this.viewDelivery) this.send({type:'setView',view:change(base)});
+  }
+
+  private changeView(next: SpreadsheetViewSettings): void {
+    const base = this.view;
+    const change = viewChange(base,next);
+    this.view = change(base);
+    this.prepared = prepareSnapshot({...this.snapshot,view:this.view},this.options.resolveImage);
+    if (!this.options.editable || this.applying || this.loading || this.disposed) return;
+    this.viewChanges.push(change);
+    this.sendNextView(base);
   }
 
   private menuItems(): ContextMenuItem[] {
@@ -597,8 +933,12 @@ export class HostedSpreadsheet {
         result.push({
           ...item,
           isDisabled: () => !this.options.editable || this.loading,
-          action: ({ row }) => {
-            const rowId = this.snapshot.rows[this.grid.getDataView().getPhysicalRow(row)]?.id;
+          action: ({ engine, row, physicalRow }) => {
+            if (engine !== this.grid) return;
+            const mapping = engine.getDataView();
+            const target = physicalRow ?? mapping.getPhysicalRow(row);
+            if (mapping.getLogicalRow(target) === undefined) return;
+            const rowId = this.snapshot.rows[target]?.id;
             if (rowId)
               this.send(
                 id === 'delete-row'
@@ -696,10 +1036,12 @@ export class HostedSpreadsheet {
     for (const prior of this.cursorLayer.getCursors())
       this.cursorLayer.removeCursor(prior.clientId);
     for (const cursor of cursors) {
-      const pos = this.location(cursor);
+      const areas = cursor.ranges && this.visibleRanges(cursor.ranges);
+      if (areas && !areas.length) continue;
+      const pos = this.location(cursor) ?? (areas && {row:areas[0].startRow,col:areas[0].startCol});
       const end = cursor.endRowId && cursor.endColumnId
         ? this.location({rowId:cursor.endRowId, columnId:cursor.endColumnId}) : undefined;
-      if (pos) this.cursorLayer.setCursor(cursor.clientId, { ...cursor, ...pos, endRow:end?.row, endCol:end?.col });
+      if (pos) this.cursorLayer.setCursor(cursor.clientId, { ...cursor, ...pos, areas, endRow:end?.row, endCol:end?.col });
     }
     this.grid.requestRender();
   }

@@ -111,6 +111,10 @@ class CellTypeRegistry {
   get(type: CellType): CellTypeRenderer;
   register(type: CellType, renderer: CellTypeRenderer): void;
   detectType(value: CellValue): CellType;
+  addTextFormatter(format: (row: number, col: number, cell: CellData) =>
+    { textColor?: string; displayValue?: string } | undefined): () => void;
+  getTextFormat(row: number, col: number, cell: CellData):
+    { textColor?: string; displayValue?: string } | undefined;
   addDecorator(registration: CellDecoratorRegistration): void;
   removeDecorator(id: string): void;
   getDecorators(row: number, col: number, cellData: CellData): CellDecorator[];
@@ -123,6 +127,27 @@ class CellTypeRegistry {
 - **`addDecorator(registration)`** — register a cell decorator. Replaces existing decorator with same ID
 - **`removeDecorator(id)`** — remove a decorator by ID
 - **`getDecorators(row, col, cellData)`** — get all decorators that apply to a cell
+
+### Formatting native text
+
+Use `addTextFormatter` to change text color or supply display text without changing the stored cell. The callback receives the physical row and column. `getTextFormat` returns the first match in reverse registration order. Return `undefined` to let another formatter handle the cell. An explicit `CellData.displayValue` wins over formatter text.
+
+```ts
+import type { SpreadsheetEngine } from '@witqq/spreadsheet';
+
+export function highlightLosses(engine: SpreadsheetEngine) {
+  const remove = engine.getCellTypeRegistry().addTextFormatter((_row, _col, cell) =>
+    typeof cell.value === 'number' && cell.value < 0 ? { textColor: '#bb0000' } : undefined
+  );
+  engine.requestRender();
+  return () => {
+    remove();
+    engine.requestRender();
+  };
+}
+```
+
+Call the returned function when removing the highlight. Custom canvas renderers draw their own content unless the cell supplies an explicit display string.
 
 ## Custom Progress Bar Type
 
@@ -284,7 +309,7 @@ const badgeColors: Record<string, string> = {
 };
 
 const badgeRenderer: CellTypeRenderer = {
-  // 1. format() converts value to display string (used by clipboard, accessibility)
+  // 1. format() converts the value to a display string
   format: (value: CellValue) => String(value ?? ''),
 
   // 2. align sets text alignment fallback
