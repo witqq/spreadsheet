@@ -39,6 +39,8 @@ import type { GridMouseEvent, GridKeyboardEvent } from '../events/event-types';
 import type { SpreadsheetTheme } from '../themes/theme-types';
 import { lightTheme } from '../themes/built-in-themes';
 import { CommandManager } from '../commands/command-manager';
+import { ResizeColumnCommand } from '../commands/resize-column-command';
+import { ResizeRowCommand } from '../commands/resize-row-command';
 import type { Command } from '../commands/command';
 import { CellEditCommand } from '../commands/cell-edit-command';
 import { MergeCellsCommand, UnmergeCellsCommand } from '../commands/merge-commands';
@@ -282,11 +284,12 @@ export class SpreadsheetEngine {
         this.runValidationAfterCommand(command);
       },
       onHistoryApplied: (command, direction) => {
+        if (command instanceof ResizeColumnCommand) this.columnResizeManager?.cancelReplacedWidth(command.colIndex);
+        if (command instanceof ResizeRowCommand) this.rowResizeManager?.cancelReplacedHeight(command.rowIndex);
         // Hosts record the restored input before plugins recalculate its value.
         const event = direction === 'undo' ? 'commandUndo' : 'commandRedo';
         this.eventBus.emit(event, { description: command.description });
-        this.syncScrollDimensions();
-        this.requestRender();
+        this.syncResizedGrid();
       },
     });
 
@@ -595,16 +598,7 @@ export class SpreadsheetEngine {
       eventBus: this.eventBus,
       columns: this.config.columns,
       container,
-      onResize: () => {
-        if (this.scrollManager && this.layoutEngine) {
-          this.scrollManager.updateContentSize(
-            this.layoutEngine.totalWidth,
-            this.layoutEngine.totalHeight,
-          );
-        }
-        if (this.dirtyTracker) this.dirtyTracker.markDirty('full');
-        if (this.renderScheduler) this.renderScheduler.requestRender();
-      },
+      onResize: () => this.syncResizedGrid(),
     });
     this.columnResizeManager.attach(this.scrollManager.getElement());
 
@@ -625,16 +619,7 @@ export class SpreadsheetEngine {
       commandManager: this.commandManager,
       eventBus: this.eventBus,
       container,
-      onResize: () => {
-        if (this.scrollManager && this.layoutEngine) {
-          this.scrollManager.updateContentSize(
-            this.layoutEngine.totalWidth,
-            this.layoutEngine.totalHeight,
-          );
-        }
-        if (this.dirtyTracker) this.dirtyTracker.markDirty('full');
-        if (this.renderScheduler) this.renderScheduler.requestRender();
-      },
+      onResize: () => this.syncResizedGrid(),
     });
     this.rowResizeManager.attach(this.scrollManager.getElement());
 
@@ -676,11 +661,7 @@ export class SpreadsheetEngine {
         { mode: this.config.stretchColumns },
         (updates) => {
           if (!this.layoutEngine || !this.gridRenderer) return;
-          this.layoutEngine.setColumnWidthsBatch(updates);
-          const geometry = this.gridRenderer.getGeometry();
-          for (const [colIndex, width] of updates) {
-            geometry.setColumnWidth(colIndex, width);
-          }
+          this.applyColumnWidths(updates);
         },
       );
     }
@@ -729,6 +710,7 @@ export class SpreadsheetEngine {
     this.canvasManager.syncSize();
 
     this.applyColumnStretch();
+    this.inlineEditor?.positionTextarea();
 
     if (this.dirtyTracker) {
       this.dirtyTracker.markDirty('full');
@@ -1055,7 +1037,12 @@ export class SpreadsheetEngine {
     }
   }
 
-  /** Sync scroll container dimensions with layout engine (after resize/undo). */
+  private syncResizedGrid(): void {
+    this.syncScrollDimensions();
+    this.requestRender();
+  }
+
+  /** Keep the overlay and scrolling area on the same layout as the canvas. */
   private syncScrollDimensions(): void {
     if (this.scrollManager && this.layoutEngine) {
       this.scrollManager.updateContentSize(
@@ -1063,6 +1050,7 @@ export class SpreadsheetEngine {
         this.layoutEngine.totalHeight,
       );
     }
+    this.inlineEditor?.positionTextarea();
   }
 
   /**
@@ -1326,6 +1314,7 @@ export class SpreadsheetEngine {
    * Set the height of a specific row. Updates layout and triggers re-render.
    */
   setRowHeight(row: number, height: number): void {
+    this.rowResizeManager?.cancelReplacedHeight(row);
     this.rowStore.setHeight(row, height);
     if (this.layoutEngine) {
       this.layoutEngine.setRowHeight(row, height);
@@ -1361,6 +1350,7 @@ export class SpreadsheetEngine {
       for (const row of changed) {
         layoutUpdates.set(row, this.rowStore.getHeight(row, this.layoutEngine.rowHeight));
       }
+      this.rowResizeManager?.cancelReplacedHeight(layoutUpdates);
       this.layoutEngine.setRowHeightsBatch(layoutUpdates);
     }
     this.syncScrollDimensions();
@@ -1731,11 +1721,10 @@ export class SpreadsheetEngine {
   /** Project host layout without adding a resize command to local history. */
   applyColumnWidths(widths: Map<number, number>): void {
     if (!this.layoutEngine || !this.gridRenderer) return;
+    this.columnResizeManager?.cancelReplacedWidth(widths);
     this.layoutEngine.setColumnWidthsBatch(widths);
     for (const [col, width] of widths) this.gridRenderer.getGeometry().setColumnWidth(col, width);
-    this.syncScrollDimensions();
-    this.dirtyTracker?.markDirty('full');
-    this.requestRender();
+    this.syncResizedGrid();
   }
 
   getViewportManager(): ViewportManager | null {

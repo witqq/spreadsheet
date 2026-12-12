@@ -78,6 +78,11 @@ export class RowResizeManager {
     return this.dragging;
   }
 
+  cancelReplacedHeight(row: number | ReadonlyMap<number,number>): void {
+    if (this.dragging && (typeof row === 'number' ? row === this.dragRowIndex : row.has(this.dragRowIndex)))
+      this.cleanupDrag();
+  }
+
   /**
    * Find which row's bottom border the mouse is near.
    * Returns the row index, or -1 if not near any border.

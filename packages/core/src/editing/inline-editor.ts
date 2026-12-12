@@ -271,7 +271,8 @@ export class InlineEditor {
     return str;
   }
 
-  private positionTextarea(): void {
+  /** Refresh geometry without changing the address, hidden state or selection. */
+  positionTextarea(): void {
     if (!this.textarea) return;
 
     const le = this.config.layoutEngine;

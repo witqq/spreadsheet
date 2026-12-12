@@ -792,7 +792,7 @@ test('dependent undo waits for acceptance and stops after a refused move', async
   await expectSource(page,'7');
 });
 
-async function dragWidth(page:Page, from:number, to:number) {
+async function beginWidth(page:Page, from:number) {
   const { x, y, width } = await page.evaluate(() => {
     const engine = window.sheet.engine;
     const box = engine.getScrollContainer()!.getBoundingClientRect();
@@ -802,6 +802,11 @@ async function dragWidth(page:Page, from:number, to:number) {
   expect(width).toBe(from);
   await page.mouse.move(x, y);
   await page.mouse.down();
+  return {x,y};
+}
+
+async function dragWidth(page:Page, from:number, to:number) {
+  const {x,y}=await beginWidth(page,from);
   await page.mouse.move(x + to - from, y, { steps: 4 });
   await page.mouse.up();
 }
@@ -1124,6 +1129,155 @@ test('discarding a drag in onPending leaves confirmed redo available',async({pag
   expect(await page.evaluate(()=>window.commands)).toEqual(['7','2','7'].map(edit));
   await expectSource(page,'7');
 });
+
+for(const axis of ['column','row'] as const) test(`inline draft follows ${axis} geometry before and after acceptance`,async({page})=>{
+  const row=axis==='row'?1:0;
+  const target={rowId:row?'second':'first',columnId:'b'};
+  await page.evaluate(({state,target})=>{
+    window.sheet.applySnapshot(state);
+    window.sheet.editCell(target,'Draft');
+    document.querySelector('textarea')!.setSelectionRange(1,4);
+  },{state:twoColumns,target});
+  const field=page.locator('textarea');
+  const alignment=async()=>{
+    const result=await page.evaluate(row=>{
+      const engine=window.sheet.engine, box=engine.getScrollContainer()!.getBoundingClientRect();
+      const cell=engine.getLayoutEngine()!.getCellRect(row,1);
+      const input=document.querySelector('textarea')!, rect=input.getBoundingClientRect();
+      return {field:[rect.x,rect.y,rect.width,rect.height],
+        cell:[box.x+cell.x,box.y+cell.y,cell.width,cell.height],selection:[input.selectionStart,input.selectionEnd]};
+    },row);
+    expect(result.field).toEqual(result.cell);
+    expect(result.selection).toEqual([1,4]);
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue('Draft');
+  };
+  await alignment();
+  for(const index of [0,1]){
+    const {x,y}=await page.evaluate(({axis,index})=>{
+      const engine=window.sheet.engine, box=engine.getScrollContainer()!.getBoundingClientRect();
+      const r=engine.getLayoutEngine()!.getCellRect(index,index);
+      return axis==='column'?{x:box.x+r.x+r.width,y:box.y+12}:{x:box.x+12,y:box.y+r.y+r.height};
+    },{axis,index});
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x+(axis==='column'?(index?52:172):0),y+(axis==='row'?50:0),{steps:4});
+    await alignment();
+    await page.mouse.up();
+    if(axis==='column'){
+      await accept(page,index);
+      await page.evaluate(snapshot=>window.sheet.applySnapshot(snapshot),{...twoColumns,view:{widths:[
+        {columnId:'a',pixels:300},...(index?[{columnId:'b',pixels:180}]:[])]}});
+    }
+    await alignment();
+  }
+  await page.locator('main').screenshot({path:test.info().outputPath('resize-'+axis+'.png')});
+  await page.keyboard.type('X');
+  await field.press('Enter');
+  expect(await page.evaluate(()=>window.commands.at(-1))).toEqual(write(target,'DXt'));
+  await accept(page,axis==='row'?0:2);
+});
+
+for (const cause of ['rejected','external'] as const) for(const moved of [false,true]) {
+  test(`obsolete drag cannot replace the ${cause} width, moved=${moved}`,async({page})=>{
+    await dragWidth(page,128,160);
+    if(cause==='external'){
+      await accept(page,0);
+      await show(page,'2','1',widthView(160));
+    }
+    const start=await beginWidth(page,160);
+    if(moved)await page.mouse.move(start.x+50,start.y,{steps:3});
+    const pixels=cause==='rejected'?128:210;
+    if(cause==='rejected')await rejectAndDiscard(page);
+    else await show(page,'2','1',widthView(210));
+    if(moved)await page.mouse.move(start.x+63,start.y);
+    await page.mouse.up();
+    expect(await page.evaluate(()=>window.sheet.engine.getLayoutEngine()!.getColumnWidth(0))).toBe(pixels);
+    expect(await page.evaluate(()=>window.commands.length)).toBe(1);
+    await page.getByRole('grid').press('Control+z');
+    expect(await page.evaluate(()=>window.commands.length)).toBe(1);
+    await page.evaluate(()=>window.sheet.engine.setColumnFilter(0,[{col:0,operator:'contains',value:'2'}]));
+    const view=cause==='rejected'?filter('2'):{...widthView(210),...filter('2')};
+    expect(await page.evaluate(()=>window.commands.at(-1))).toEqual({type:'setView',view});
+    await accept(page,1);
+    await expectExportedWidth(page,pixels);
+  });
+}
+
+test('a width update in B preserves the ongoing drag in A and both settings on release',async({page})=>{
+  await page.evaluate(snapshot=>window.sheet.applySnapshot(snapshot),twoColumns);
+  const {x,y}=await beginWidth(page,128);
+  await page.mouse.move(x+32,y);
+  const peer={columnId:'b',pixels:210};
+  await page.evaluate(snapshot=>window.sheet.applySnapshot(snapshot),{...twoColumns,view:{widths:[peer]}});
+  await page.mouse.up();
+  expect(await page.evaluate(()=>window.commands)).toEqual([
+    {type:'setView',view:{widths:[peer,{columnId:'a',pixels:160}]}},
+  ]);
+  await accept(page,0);
+  expect(await page.evaluate(()=>[0,1].map(col=>window.sheet.engine.getLayoutEngine()!.getColumnWidth(col)))).toEqual([160,210]);
+});
+
+test('undo during an active drag owns the width after release and can be redone',async({page})=>{
+  await resize(page);
+  await show(page,'2','1',widthView(160));
+  const {x,y}=await beginWidth(page,160);
+  await page.mouse.move(x+32,y);
+  await page.evaluate(()=>{window.sheet.engine.getCommandManager().undo();});
+  await accept(page,1);
+  await page.mouse.up();
+  expect(await page.evaluate(()=>window.commands)).toEqual([160,128].map(pixels=>({type:'setView',view:widthView(pixels)})));
+  expect(await page.evaluate(()=>window.sheet.engine.getLayoutEngine()!.getColumnWidth(0))).toBe(128);
+  await page.getByRole('grid').press('Control+y');
+  expect(await page.evaluate(()=>window.commands.at(-1))).toEqual({type:'setView',view:widthView(160)});
+  await accept(page,2);
+});
+
+for(const response of ['accept','reject'] as const) test(`obsolete drag during delayed ${response} cannot overwrite the confirmed width`,async({page})=>{
+  await dragWidth(page,128,160);
+  const {x,y}=await beginWidth(page,160);
+  await page.mouse.move(x+50,y);
+  await show(page,'2','1',widthView(210));
+  await page.mouse.move(x+63,y);
+  await page.mouse.up();
+  if(response==='accept')await accept(page,0);
+  else await rejectAndDiscard(page);
+  await page.getByRole('grid').press('Control+z');
+  expect(await page.evaluate(()=>window.commands)).toEqual([{type:'setView',view:widthView(160)}]);
+  expect(await page.evaluate(()=>window.sheet.engine.getLayoutEngine()!.getColumnWidth(0))).toBe(210);
+  await page.evaluate(()=>window.sheet.engine.setColumnFilter(0,[{col:0,operator:'contains',value:'2'}]));
+  expect(await page.evaluate(()=>window.commands.at(-1))).toEqual({type:'setView',view:{...widthView(210),...filter('2')}});
+  await accept(page,1);
+  await expectExportedWidth(page,210);
+});
+
+for(const incoming of ['same object','replacement','acknowledgement'] as const) {
+  test(`confirmed width basis before a delayed response: ${incoming}`,async({page})=>{
+    const snapshot=await page.evaluateHandle(()=>{
+      const previous={columns:[{id:'a',title:'A'}],rows:[{id:'first',cells:['2']},{id:'second',cells:['1']}],
+        view:{widths:[{columnId:'a',pixels:128}]}};
+      window.sheet.applySnapshot(previous);
+      return previous;
+    });
+    await dragWidth(page,128,160);
+    await accept(page,0);
+    await dragWidth(page,160,190);
+    const {x,y}=await beginWidth(page,190);
+    await page.mouse.move(x+50,y);
+    await page.evaluate(()=>window.sheet.setPresence([]));
+    const echoed=incoming==='acknowledgement';
+    if(incoming==='same object')await page.evaluate(previous=>window.sheet.applySnapshot(previous),snapshot);
+    else await show(page,'2','1',widthView(echoed?160:128));
+    await page.mouse.move(x+63,y);
+    await page.mouse.up();
+    await accept(page,1);
+    const changes=echoed?[160,190,253]:[160,190];
+    expect(await page.evaluate(()=>window.commands)).toEqual(changes.map(pixels=>({type:'setView',view:widthView(pixels)})));
+    if(echoed)await accept(page,2);
+    expect(await page.evaluate(()=>window.sheet.engine.getLayoutEngine()!.getColumnWidth(0))).toBe(echoed?253:128);
+    await expectExportedWidth(page,echoed?253:128);
+  });
+}
 
 test('width history reaches the writer, filters and exported workbook', async ({page}) => {
   await resize(page);

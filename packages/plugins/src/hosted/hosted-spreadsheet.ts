@@ -385,7 +385,7 @@ export class HostedSpreadsheet {
 
   // A queued gesture can hide a remote width from the layout. Compare the
   // confirmed settings, including when a filter or sort was in flight.
-  private reconcileWidths(expected: SpreadsheetViewSettings, actual: SpreadsheetViewSettings): Set<string> {
+  private changedWidths(expected: SpreadsheetViewSettings, actual: SpreadsheetViewSettings): Set<string> {
     const changed = new Set<string>();
     if (expected.widths === actual.widths) return changed;
     const before = new Map(expected.widths?.map(item=>[item.columnId,item.pixels]));
@@ -394,6 +394,11 @@ export class HostedSpreadsheet {
       before.delete(columnId);
     }
     for (const id of before.keys()) changed.add(id);
+    return changed;
+  }
+
+  private reconcileWidths(expected: SpreadsheetViewSettings, actual: SpreadsheetViewSettings): Set<string> {
+    const changed = this.changedWidths(expected,actual);
     if (!changed.size) return changed;
 
     // Discard obsolete history moves. A new drag still has a valid target,
@@ -504,7 +509,10 @@ export class HostedSpreadsheet {
     const requestedWidth = 'defaultColumnWidth' in update
       ? columnWidth(update.defaultColumnWidth === undefined ? 128 : update.defaultColumnWidth) : undefined;
     const width = requestedWidth !== (this.options.defaultColumnWidth ?? 128) ? requestedWidth : undefined;
-    const validating = snapshot !== this.snapshot || editable !== this.options.editable;
+    // A write can be accepted before its snapshot is published. Even the
+    // same input object is then a new confirmation against that basis.
+    const validating = snapshot !== this.snapshot || editable !== this.options.editable ||
+      !!(update.snapshot && this.acceptedView);
     // Validate the actual host document before a pending change can mask any of its settings.
     const confirmed = validating ? prepareSnapshot(snapshot,this.options.resolveImage) : undefined;
     const view = editable ? this.projectView(snapshot.view ?? {}) : snapshot.view ?? {};
@@ -522,11 +530,13 @@ export class HostedSpreadsheet {
     }
     if (width !== undefined) this.options.defaultColumnWidth = width;
     if (update.editOnTap !== undefined) this.options.editOnTap = update.editOnTap;
+    const replaced = update.snapshot && this.viewChanges.length
+      ? this.changedWidths(this.confirmedView,snapshot.view ?? {}) : undefined;
     if (update.snapshot) {
       this.acceptedView = undefined;
       this.settledDuringLoad.clear();
     }
-    if (prepared) this.renderSnapshot(snapshot,prepared,view);
+    if (prepared) this.renderSnapshot(snapshot,prepared,view,replaced);
     if (width !== undefined) this.setDefaultColumnWidth(width);
     if ('theme' in update && update.theme !== this.options.theme) {
       this.options.theme = update.theme;
@@ -540,10 +550,11 @@ export class HostedSpreadsheet {
     if (update.presence !== undefined) this.renderPresence(update.presence);
   }
 
-  private renderSnapshot(snapshot: SpreadsheetSnapshot, prepared: ReturnType<typeof prepareSnapshot>, view: SpreadsheetViewSettings): void {
+  private renderSnapshot(snapshot: SpreadsheetSnapshot, prepared: ReturnType<typeof prepareSnapshot>,
+                         view: SpreadsheetViewSettings, replaced?: Set<string>): void {
     this.prepared = prepared;
     if (this.grid && this.sameShape(snapshot)) {
-      this.updateCells(snapshot,undefined,view);
+      this.updateCells(snapshot,undefined,view,replaced);
       return;
     }
     if (this.grid && !this.loading) this.restoring = this.captureInteraction();
@@ -749,9 +760,9 @@ export class HostedSpreadsheet {
     }
   }
 
-  private updateCells(next: SpreadsheetSnapshot, settled?: Map<string,CellValue>, view = this.view): void {
+  private updateCells(next: SpreadsheetSnapshot, settled?: Map<string,CellValue>, view = this.view, replaced?: Set<string>): void {
     const previous = this.snapshot;
-    const widthsChanged = JSON.stringify(this.view.widths) !== JSON.stringify(view.widths);
+    const widths = this.changedWidths(this.view,view);
     const viewChanged = JSON.stringify(this.view) !== JSON.stringify(view);
     const ordered = !!(this.view.sort?.length || this.view.filter || this.view.filters?.length);
     const interaction =
@@ -803,8 +814,10 @@ export class HostedSpreadsheet {
       this.grid.removePlugin('formula');
       this.installFormulas();
     }
+    // An optimistic view can mask an external width until its writer replies.
+    // End a superseded drag now, before mouseup can enqueue another command.
+    if (widths.size || replaced?.size) this.restoreWidths(!settled,widths,replaced);
     if (viewChanged || (ordered && (changed || inputsChanged || previous.calculation !== next.calculation))) {
-      if (widthsChanged) this.restoreWidths(!settled);
       for (const cell of previous.view?.decorators ?? []) {
         const r = this.rowIndices.get(cell.rowId),
           c = this.columnIndices.get(cell.columnId);
@@ -971,13 +984,20 @@ export class HostedSpreadsheet {
     return this.viewChanges.reduce((view,change)=>change.apply(view),base);
   }
 
-  private restoreWidths(external = true): void {
-    const widths = new Map(this.snapshot.columns.map((_,col) =>
-      [col,this.prepared.widths.get(col) ?? this.options.defaultColumnWidth ?? 128]));
-    const layout = this.grid.getLayoutEngine();
-    if (external) this.grid.getCommandManager().discardWhere(cmd => cmd instanceof ResizeColumnCommand &&
-      layout?.getColumnWidth(cmd.colIndex) !== widths.get(cmd.colIndex));
-    this.grid.applyColumnWidths(widths);
+  private restoreWidths(external = true, changed?: Set<string>, replaced?: Set<string>): void {
+    // The displayed layout can be a live drag preview. Compare document
+    // widths instead, so a change in B does not cancel a drag in A.
+    const confirmed = new Map(this.snapshot.view?.widths?.map(item=>[item.columnId,item.pixels]));
+    const widths = new Map<number,number>();
+    this.snapshot.columns.forEach((column,col)=>{
+      const pixels = this.prepared.widths.get(col);
+      const superseded = replaced?.has(column.id) && confirmed.get(column.id) !== pixels;
+      if (!changed || changed.has(column.id) || superseded)
+        widths.set(col,pixels ?? this.options.defaultColumnWidth ?? 128);
+    });
+    if (external) this.grid.getCommandManager().discardWhere(cmd =>
+      cmd instanceof ResizeColumnCommand && (!changed || changed.has(this.snapshot.columns[cmd.colIndex].id)));
+    if (widths.size) this.grid.applyColumnWidths(widths);
   }
 
   private refreshView(base: SpreadsheetViewSettings): void {

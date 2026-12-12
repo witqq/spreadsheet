@@ -13,7 +13,7 @@ export class ResizeRowCommand implements Command {
 
   constructor(
     private readonly layoutEngine: LayoutEngine,
-    private readonly rowIndex: number,
+    readonly rowIndex: number,
     private readonly oldHeight: number,
     private readonly newHeight: number,
   ) {
