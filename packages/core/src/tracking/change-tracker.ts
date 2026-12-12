@@ -9,7 +9,7 @@
  * Provides public API for external status transitions (saving/saved).
  */
 
-import type { CellStore } from '../model/cell-store';
+import { cellInput, type CellStore } from '../model/cell-store';
 import type { EventBus } from '../events/event-bus';
 import type { Command } from '../commands/command';
 import type { CellValue, CellMetadata } from '../types/interfaces';
@@ -108,7 +108,7 @@ export class ChangeTracker {
     if (status === 'saved') {
       // Update baseline to current value on save
       const current = this.cellStore.get(row, col);
-      this.baselines.set(key, current?.value ?? null);
+      this.baselines.set(key, cellInput(current));
       this.changedCells.delete(key);
     }
 

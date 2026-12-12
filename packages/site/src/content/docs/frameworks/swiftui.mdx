@@ -13,6 +13,8 @@ The example application at `Examples/SwiftUI/SpreadsheetExample.xcodeproj` has a
 
 Give each document its own `SpreadsheetController`. Pass a `SpreadsheetSnapshot` containing stable row and column IDs, column titles, and source strings in column order. Formulas begin with `=`. A command names the affected row and column IDs even when the displayed order changes.
 
+Store the source strings from commands unchanged. For example, the source `'=A1` displays the literal text `=A1`, while `=A1` references the first data cell. The source `''=A1` preserves an apostrophe in the displayed text.
+
 ```swift
 import SwiftUI
 import WitSpreadsheet
@@ -40,6 +42,8 @@ Set `SpreadsheetConfiguration.editOnTap` to control single-tap editing. Updating
 The Swift writer forwards the snapshot's calculation limits to the shared scanner. A malformed cell operand such as `A0` stays editable in its original spelling. A formula whose body exceeds the source limit also keeps its original text. The surrounding layout change and other valid formulas can still be saved. A snapshot with invalid row or column IDs throws before any formula edit is applied.
 
 ## Finish or recover a cell edit
+
+The controller applies updates in order. If `update(snapshot:editable:configuration:presence:)` throws because the input is invalid, the mounted grid keeps the last accepted document, permissions and draft. Correct the input and retry the update. Each attempt validates the proposed settings, including updates that change only the column width.
 
 - `flush()` waits for submitted commands and returns the open draft, including its original value. A pending failed command causes it to throw. Use this barrier before leaving the document when persistence is required.
 - `commitEditing()` submits the editor contents. If another snapshot changed the original cell, the editor stays open and `onConflict` receives the draft. Offer `commitEditing(force: true)` after the user chooses to apply that input.

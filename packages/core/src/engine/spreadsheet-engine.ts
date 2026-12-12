@@ -24,7 +24,7 @@ import { DirtyTracker } from '../renderer/dirty-tracker';
 import type { DirtyRect } from '../renderer/dirty-tracker';
 import { ScrollManager } from '../renderer/scroll-manager';
 import type { RenderMode } from '../renderer/render-layer';
-import { CellStore } from '../model/cell-store';
+import { CellStore, cellInput } from '../model/cell-store';
 import { RowStore } from '../model/row-store';
 import { EventBus } from '../events/event-bus';
 import { EventTranslator } from '../events/event-translator';
@@ -280,6 +280,13 @@ export class SpreadsheetEngine {
       onAfterRedo: (command) => {
         this.changeTracker.handleCommandRedo(command);
         this.runValidationAfterCommand(command);
+      },
+      onHistoryApplied: (command, direction) => {
+        // Hosts record the restored input before plugins recalculate its value.
+        const event = direction === 'undo' ? 'commandUndo' : 'commandRedo';
+        this.eventBus.emit(event, { description: command.description });
+        this.syncScrollDimensions();
+        this.requestRender();
       },
     });
 
@@ -557,8 +564,7 @@ export class SpreadsheetEngine {
       selectionManager: this.selectionManager,
       commandManager: this.commandManager,
       eventBus: this.eventBus,
-      isEditing: () =>
-        (this.inlineEditor?.isEditing ?? false) || (this.activeOverlayEditor?.isOpen ?? false),
+      isEditing: () => this.isEditing,
       isCellEditable: (row: number, col: number) => this.isCellEditable(row, col),
       onDataChange: () => {
         if (this.dirtyTracker) this.dirtyTracker.markDirty('cell-update');
@@ -854,17 +860,15 @@ export class SpreadsheetEngine {
 
   /** Handle keyboard navigation and selection shortcuts. */
   private handleGridKeyDown = (event: GridKeyboardEvent): void => {
-    // Don't navigate while editing — the textarea handles its own keyboard events
-    if (this.inlineEditor?.isEditing) return;
-    // Don't navigate while overlay editor is open
-    if (this.activeOverlayEditor?.isOpen) return;
+    // The active cell editor handles its own keyboard events.
+    if (this.isEditing) return;
 
     const keyLower = event.key.toLowerCase();
 
     // Undo: Ctrl+Z (without Shift)
     if (event.ctrlKey && keyLower === 'z' && !event.shiftKey) {
       event.originalEvent.preventDefault();
-      this.handleUndo();
+      this.commandManager.undo();
       return;
     }
 
@@ -874,7 +878,7 @@ export class SpreadsheetEngine {
       (event.ctrlKey && keyLower === 'z' && event.shiftKey)
     ) {
       event.originalEvent.preventDefault();
-      this.handleRedo();
+      this.commandManager.redo();
       return;
     }
 
@@ -1038,7 +1042,9 @@ export class SpreadsheetEngine {
 
       const commitFn = (r: number, c: number, oldValue: CellValue, newValue: CellValue) => {
         const pRow = this.dataView.getPhysicalRow(r);
-        const command = new CellEditCommand(this.cellStore, pRow, c, oldValue, newValue);
+        // Overlay editors receive the computed value. Preserve its input for undo.
+        const original = r === row && c === col && oldValue === value ? cellInput(cellData) : oldValue;
+        const command = new CellEditCommand(this.cellStore, pRow, c, original, newValue);
         this.commandManager.execute(command);
         this.eventBus.emit('commandExecute', { description: command.description });
 
@@ -1073,28 +1079,6 @@ export class SpreadsheetEngine {
     } else {
       // Fallback: InlineEditor (textarea)
       this.inlineEditor?.open(row, col);
-    }
-  }
-
-  /** Undo the last command and trigger re-render. */
-  private handleUndo(): void {
-    const command = this.commandManager.undo();
-    if (command) {
-      this.eventBus.emit('commandUndo', { description: command.description });
-      this.syncScrollDimensions();
-      if (this.dirtyTracker) this.dirtyTracker.markDirty('full');
-      if (this.renderScheduler) this.renderScheduler.requestRender();
-    }
-  }
-
-  /** Redo the last undone command and trigger re-render. */
-  private handleRedo(): void {
-    const command = this.commandManager.redo();
-    if (command) {
-      this.eventBus.emit('commandRedo', { description: command.description });
-      this.syncScrollDimensions();
-      if (this.dirtyTracker) this.dirtyTracker.markDirty('full');
-      if (this.renderScheduler) this.renderScheduler.requestRender();
     }
   }
 
@@ -1803,6 +1787,11 @@ export class SpreadsheetEngine {
 
   getInlineEditor(): InlineEditor | null {
     return this.inlineEditor;
+  }
+
+  /** Whether an inline or overlay editor is open on the current grid. */
+  get isEditing(): boolean {
+    return !!(this.inlineEditor?.isEditing || this.activeOverlayEditor?.isOpen);
   }
 
   // Change Tracking API

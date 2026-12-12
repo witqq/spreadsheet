@@ -10,7 +10,7 @@
  * All data modifications are undoable via BatchCellEditCommand.
  */
 
-import type { CellStore } from '../model/cell-store';
+import { cellInput, type CellStore } from '../model/cell-store';
 import type { SelectionManager } from '../selection/selection-manager';
 import type { CommandManager } from '../commands/command-manager';
 import type { EventBus } from '../events/event-bus';
@@ -87,9 +87,7 @@ export class ClipboardManager {
       const rowData: CellValue[] = [];
       const physRow = this.dataView.getPhysicalRow(row);
       for (let col = range.startCol; col <= range.endCol; col++) {
-        const cell = this.cellStore.get(physRow, col);
-        // For formula cells, copy the formula string (not computed value)
-        rowData.push(cell?.formula ?? cell?.value ?? null);
+        rowData.push(cellInput(this.cellStore.get(physRow, col)));
       }
       data.push(rowData);
     }
@@ -136,8 +134,7 @@ export class ClipboardManager {
       const physRow = this.dataView.getPhysicalRow(row);
       for (let col = range.startCol; col <= range.endCol; col++) {
         if (!this.isCellEditable(row, col)) continue;
-        const cell = this.cellStore.get(physRow, col);
-        const oldValue = cell?.value ?? null;
+        const oldValue = cellInput(this.cellStore.get(physRow, col));
         if (oldValue !== null) {
           edits.push({ row: physRow, col, oldValue, newValue: null });
         }
@@ -189,8 +186,7 @@ export class ClipboardManager {
         const targetCol = startCol + c;
         if (targetCol > maxCol) break;
         if (!this.isCellEditable(targetRow, targetCol)) continue;
-        const oldCell = this.cellStore.get(physRow, targetCol);
-        const oldValue = oldCell?.value ?? null;
+        const oldValue = cellInput(this.cellStore.get(physRow, targetCol));
         const newValue = data[r][c];
         edits.push({ row: physRow, col: targetCol, oldValue, newValue });
       }

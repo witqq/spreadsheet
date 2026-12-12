@@ -111,3 +111,9 @@ export interface HostedSpreadsheetOptions {
   theme?: SpreadsheetTheme;
   locale?: SpreadsheetLocale;
 }
+
+/** Related presentation changes offered as one update to a mounted grid. */
+export type HostedSpreadsheetUpdate = Partial<Pick<HostedSpreadsheetOptions,
+  'snapshot' | 'editable' | 'editOnTap' | 'defaultColumnWidth' | 'theme' | 'locale'>> & {
+    presence?: readonly SpreadsheetPresence[];
+  };

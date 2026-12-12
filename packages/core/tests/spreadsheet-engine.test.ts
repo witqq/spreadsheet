@@ -224,6 +224,34 @@ describe('SpreadsheetEngine', () => {
     engine.destroy();
   });
 
+  it.each(['manager', 'keyboard'])('notifies hosts before grid events and redraws after %s undo and redo', async (path) => {
+    const engine = new SpreadsheetEngine({ columns: makeColumns(), data: makeData() });
+    engine.mount(container);
+    const manager = engine.getCommandManager();
+    const store = engine.getCellStore();
+    manager.execute({
+      description: 'Rename',
+      execute: () => store.setValue(0, 0, 'Eve'),
+      undo: () => store.setValue(0, 0, 'Alice'),
+    });
+
+    const observed: string[] = [];
+    manager.subscribe((_, direction) => observed.push(direction));
+    engine.on('commandUndo', () => observed.push('commandUndo'));
+    engine.on('commandRedo', () => observed.push('commandRedo'));
+    engine.addRenderLayer({ render: () => observed.push(String(engine.getCell(0, 0)?.value)) });
+    for (const direction of ['undo', 'redo'] as const) {
+      if (path === 'manager') manager[direction]();
+      else {
+        const key = direction === 'undo' ? 'z' : 'y';
+        engine.getScrollContainer()!.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true }));
+      }
+      await new Promise(requestAnimationFrame);
+    }
+    expect(observed).toEqual(['undo', 'commandUndo', 'Alice', 'redo', 'commandRedo', 'Eve']);
+    engine.destroy();
+  });
+
   it('getCellStore returns CellStore instance', () => {
     const engine = new SpreadsheetEngine({
       columns: makeColumns(),

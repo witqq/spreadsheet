@@ -10,7 +10,9 @@
  */
 
 import type { SpreadsheetPlugin, PluginAPI, ColumnDef } from '@witqq/spreadsheet';
-import { formulaReferences } from '../../formula/src/references';
+import { inspectFormulaOperands } from '../../formula/src/references';
+import { FORMULA_PLUGIN_NAME, type FormulaPlugin } from '../../formula/src/formula-plugin';
+import { escapeCellText } from '../../formula/src/tokenizer';
 import { colIndexToLetter } from '../../formula/src/parser';
 
 export const EXCEL_PLUGIN_NAME = 'excel';
@@ -44,6 +46,7 @@ export interface SheetJSModule {
     encode_range(range: { s: { r: number; c: number }; e: { r: number; c: number } }): string;
     encode_cell(cell: { r: number; c: number }): string;
     decode_cell(cellRef: string): { r: number; c: number };
+    format_cell(cell: SheetJSCell): string;
     book_new(): SheetJSWorkbook;
     book_append_sheet(wb: SheetJSWorkbook, ws: SheetJSWorksheet, name: string): void;
     aoa_to_sheet(data: unknown[][]): SheetJSWorksheet;
@@ -84,17 +87,34 @@ export class ExcelPlugin implements SpreadsheetPlugin {
   /**
    * Import an .xlsx file buffer into the grid.
    * Populates CellStore with values and derives ColumnDef from sheet columns.
+   * Rejects while a cell editor is open so the host can finish or cancel the edit and retry.
    * Returns metadata about the imported sheet.
    */
   async importExcel(buffer: ArrayBuffer, sheetIndex = 0): Promise<ExcelImportResult> {
     const engine = this.getEngine();
     const { sheetName, columns, rowCount, cells, merges } = await readExcelSheet(buffer, sheetIndex);
+    // An editor may have opened while the file was being read.
+    if (engine.isEditing) throw new Error('Finish or cancel the current cell edit before importing Excel');
     const store = engine.getCellStore();
+    const config = engine.getConfig();
+    const capacity = Math.min(config.columns.length, 16384);
+    if (columns.length > capacity)
+      throw new RangeError(`The worksheet needs ${columns.length} columns. This grid has ${capacity}. Open a grid with the worksheet columns before importing.`);
+    const { frozenRows, frozenColumns } = config;
+    engine.getCommandManager().clear();
     store.clear();
-    engine.getMergeManager().clearAll();
+    for (const { row, col, value, literalSource, cached } of cells) {
+      // Only a translated local formula has an unquoted leading equals sign.
+      // Keep the expression even when the host only installs ExcelPlugin.
+      if (!literalSource && typeof value === 'string' && value.startsWith('='))
+        store.set(row,col,{value:cached ?? value,formula:value,type:'formula'});
+      else store.set(row,col,{value,literalSource});
+    }
+    engine.getMergeManager().setRegions(merges, frozenRows, frozenColumns);
+    engine.getChangeTracker().captureBaseline();
     engine.setRowCount(rowCount);
-    for (const { row, col, value } of cells) store.setValue(row, col, value);
-    for (const range of merges) engine.mergeCells(range);
+    const calculator = engine.getPlugin(FORMULA_PLUGIN_NAME) as FormulaPlugin | undefined;
+    await calculator?.recalculate();
     engine.requestRender();
     return { sheetName, columns, rowCount };
   }
@@ -106,11 +126,19 @@ export class ExcelPlugin implements SpreadsheetPlugin {
     const engine = this.getEngine();
     const XLSX = await loadSheetJS();
 
-    const config = engine.getConfig();
-    const columns = config.columns;
-    const cellStore = engine.getCellStore();
     const includeHeaders = options?.includeHeaders !== false;
     const headerOffset = includeHeaders ? 1 : 0;
+    // The store can retain cells after a resize. Only the physical grid, the
+    // requested data rows and the XLSX format limits define the export area.
+    const columns = engine.getConfig().columns.slice(0, 16384);
+    const rowCount = Math.min(
+      engine.getRowCount(),
+      1048576 - headerOffset,
+      Math.max(0, Math.floor(options?.maxRows ?? Infinity)),
+    );
+    if (!Number.isFinite(rowCount)) throw new RangeError('Invalid Excel row limit');
+    const inBounds = (row: number, col: number) =>
+      row >= 0 && row < rowCount && col >= 0 && col < columns.length;
 
     // Build worksheet directly from sparse cells (avoids huge 2D array)
     const ws: SheetJSWorksheet = {};
@@ -124,14 +152,9 @@ export class ExcelPlugin implements SpreadsheetPlugin {
     }
 
     // Data cells — write directly from sparse cellStore
-    const rowLimit = options?.maxRows ?? 1048576;
-    let maxRow = -1;
-    let maxCol = columns.length - 1;
-    for (const { row, col, data } of cellStore.entries()) {
-      if (data.value == null || row >= rowLimit) continue;
-      const r = row + headerOffset;
-      const c = col;
-      const cellRef = XLSX.utils.encode_cell({ r, c });
+    for (const { row, col, data } of engine.getCellStore().entries()) {
+      if (!inBounds(row, col) || data.value == null) continue;
+      const cellRef = XLSX.utils.encode_cell({ r: row + headerOffset, c: col });
       const v = data.value;
       if (typeof v === 'number') {
         ws[cellRef] = { t: 'n', v };
@@ -144,24 +167,25 @@ export class ExcelPlugin implements SpreadsheetPlugin {
         const formula = moveFormula(data.formula.slice(1), headerOffset, 0);
         if (formula !== undefined) (ws[cellRef] as SheetJSCell).f = formula;
       }
-      if (row > maxRow) maxRow = row;
-      if (col > maxCol) maxCol = col;
     }
 
     // Set sheet range
-    ws['!ref'] = XLSX.utils.encode_range({
-      s: { r: 0, c: 0 },
-      e: { r: maxRow + headerOffset, c: maxCol },
-    });
+    if (columns.length > 0 && rowCount + headerOffset > 0) {
+      ws['!ref'] = XLSX.utils.encode_range({
+        s: { r: 0, c: 0 },
+        e: { r: rowCount + headerOffset - 1, c: columns.length - 1 },
+      });
+    }
 
     // Set column widths
     ws['!cols'] = columns.map((col, index) => ({
       wpx: engine.getLayoutEngine?.()?.getColumnWidth(index) ?? col.width,
     }));
 
-    // Set merged regions
-    const mergeManager = engine.getMergeManager();
-    const regions = mergeManager.getAllRegions();
+    // Preserve only complete merges, leaving any in-bounds anchor value intact.
+    const regions = engine.getMergeManager().getAllRegions().filter(region =>
+      inBounds(region.startRow, region.startCol) && inBounds(region.endRow, region.endCol),
+    );
     if (regions.length > 0) {
       ws['!merges'] = regions.map((region) => ({
         s: { r: region.startRow + headerOffset, c: region.startCol },
@@ -186,7 +210,7 @@ export class ExcelPlugin implements SpreadsheetPlugin {
 // ─── Utility functions ────────────────────────────────────────
 
 export interface ExcelSheet extends ExcelImportResult {
-  cells: Array<{ row: number; col: number; value: string | number | boolean }>;
+  cells: Array<{ row: number; col: number; value: string | number | boolean; literalSource?: string; cached?: string | number | boolean }>;
   merges: Array<{ startRow: number; startCol: number; endRow: number; endCol: number }>;
 }
 
@@ -206,6 +230,9 @@ export async function readExcelSheet(buffer: ArrayBuffer, sheetIndex = 0): Promi
   }
 
   const range = XLSX.utils.decode_range(ws['!ref']);
+  if (range.s.c < 0 || range.s.r < 0 || range.e.c >= 16384 || range.e.r >= 1048576 ||
+      range.s.r > range.e.r || range.s.c > range.e.c)
+    throw new RangeError('Worksheet dimensions exceed the XLSX format');
   const headerRow = range.s.r;
   const dataStartRow = headerRow + 1;
   const dataRowCount = range.e.r - dataStartRow + 1;
@@ -235,11 +262,17 @@ export async function readExcelSheet(buffer: ArrayBuffer, sheetIndex = 0): Promi
   for (const [ref, entry] of Object.entries(ws)) {
     if (ref.startsWith('!')) continue;
     const { r, c } = XLSX.utils.decode_cell(ref);
+    if (r > range.e.r || c > range.e.c) throw new RangeError('Cell outside the worksheet range');
     if (r < dataStartRow || c < range.s.c) continue;
     const cell = entry as SheetJSCell;
     const formula = cell.f && moveFormula(cell.f, -dataStartRow, -range.s.c);
-    const value = formula ? '=' + formula : convertCellValue(cell);
-    if (value !== null) cells.push({ row: r - dataStartRow, col: c - range.s.c, value });
+    const cached = convertCellValue(cell,XLSX);
+    const value = formula ? '=' + formula : cached;
+    if (value === null) continue;
+    const source = !formula && typeof value === 'string' ? escapeCellText(value) : value;
+    cells.push({row:r-dataStartRow, col:c-range.s.c, value,
+      ...(formula && cached !== null ? {cached} : {}),
+      ...(source !== value && typeof source === 'string' ? {literalSource:source} : {})});
   }
   const merges = (ws['!merges'] ?? []).filter(({ s }) => s.r >= dataStartRow).map(({ s, e }) => ({
     startRow: s.r - dataStartRow, startCol: s.c - range.s.c,
@@ -252,19 +285,27 @@ export async function readExcelSheet(buffer: ArrayBuffer, sheetIndex = 0): Promi
 function moveFormula(source: string, rows: number, cols: number): string | undefined {
   // Workbook/sheet references, names with brackets and structured table references
   // belong to workbook scope. Import their cached value into a single sheet.
-  if (/[!\[\]']/.test(source.replace(/"(?:[^"]|"")*"/g, ''))) return undefined;
-  let result = source;
-  try {
-    for (const ref of formulaReferences(source).reverse()) {
-      const col = ref.col + cols, row = ref.row + rows;
-      if (!Number.isSafeInteger(col) || !Number.isSafeInteger(row) || col < 0 || row < 0) return undefined;
-      result = result.slice(0, ref.start) + (ref.absoluteCol ? '$' : '') + colIndexToLetter(col)
-        + (ref.absoluteRow ? '$' : '') + (row+1) + result.slice(ref.end);
+  const scan = inspectFormulaOperands(source);
+  if (scan.workbookScoped) return undefined;
+  const parts: string[] = [];
+  let end = 0;
+  for (const ref of scan.references) {
+    const col = ref.col + cols, row = ref.row + rows;
+    if (!Number.isSafeInteger(col) || !Number.isSafeInteger(row) || col < 0 || row < 0) return undefined;
+    const digitStart = ref.text.search(/\d/);
+    const originalDigits = ref.text.slice(digitStart);
+    let prefix = ref.text.slice(0,digitStart);
+    if (cols) {
+      const letters = colIndexToLetter(col);
+      prefix = (ref.absoluteCol ? '$' : '') + (prefix === prefix.toLowerCase() ? letters.toLowerCase() : letters)
+        + (ref.absoluteRow ? '$' : '');
     }
-    return result;
-  } catch {
-    return undefined;
+    const digits = rows ? String(row+1).padStart(originalDigits.startsWith('0') ? originalDigits.length : 0,'0') : originalDigits;
+    parts.push(source.slice(end,ref.start),prefix,digits);
+    end = ref.end;
   }
+  parts.push(source.slice(end));
+  return parts.join('');
 }
 
 function inferColumnType(
@@ -305,7 +346,7 @@ function inferColumnType(
   return 'string';
 }
 
-function convertCellValue(cell: SheetJSCell): string | number | boolean | null {
+function convertCellValue(cell: SheetJSCell, XLSX: SheetJSModule): string | number | boolean | null {
   switch (cell.t) {
     case 'n':
       return typeof cell.v === 'number' ? cell.v : null;
@@ -313,6 +354,8 @@ function convertCellValue(cell: SheetJSCell): string | number | boolean | null {
       return typeof cell.v === 'string' ? cell.v : String(cell.v ?? '');
     case 'b':
       return typeof cell.v === 'boolean' ? cell.v : null;
+    case 'e':
+      return XLSX.utils.format_cell(cell);
     case 'd':
       // Return date as ISO string
       return cell.v instanceof Date ? cell.v.toISOString().split('T')[0] : String(cell.v ?? '');

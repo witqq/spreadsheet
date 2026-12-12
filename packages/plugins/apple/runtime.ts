@@ -61,15 +61,15 @@ function mount(token: string, slot: HTMLElement, state: State) {
     async run(action:string,args:Payload) {
       switch(action) {
         case 'update': {
-          const previous=state; state=args.state;
-          if(state.configuration.editOnTap!==previous.configuration.editOnTap)sheet.setEditOnTap(state.configuration.editOnTap);
-          if(state.editable!==previous.editable)sheet.setEditable(state.editable);
-          if(JSON.stringify(previous.snapshot)!==JSON.stringify(state.snapshot))sheet.applySnapshot(state.snapshot);
-          const s=style(state.configuration);
-          if(previous.configuration.defaultColumnWidth!==state.configuration.defaultColumnWidth)sheet.setDefaultColumnWidth(state.configuration.defaultColumnWidth);
-          if(previous.configuration.appearance!==state.configuration.appearance)sheet.setTheme(s.theme);
-          if(previous.configuration.locale!==state.configuration.locale)sheet.setLocale(s.locale);
-          sheet.setPresence(state.presence); return true;
+          const next: State = args.state;
+          sheet.applyProjection({
+            snapshot: JSON.stringify(state.snapshot) === JSON.stringify(next.snapshot) ? undefined : next.snapshot,
+            editable: next.editable, editOnTap: next.configuration.editOnTap,
+            defaultColumnWidth: next.configuration.defaultColumnWidth,
+            presence: next.presence, ...style(next.configuration),
+          });
+          state = next;
+          return true;
         }
         case 'select': sheet.selectCell(args.address); return true;
         case 'edit': return sheet.editCell(args.address,args.value,args.originalValue);

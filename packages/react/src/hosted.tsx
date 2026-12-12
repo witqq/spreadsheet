@@ -8,6 +8,8 @@ export interface HostedSpreadsheetProps extends HostedSpreadsheetOptions {
   className?: string;
   style?: CSSProperties;
   presence?: readonly SpreadsheetPresence[];
+  /** Called on the first rejected update until the next successful projection. */
+  onProjectionError?: (error: unknown) => void;
 }
 
 const useCommitEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
@@ -18,8 +20,8 @@ export const HostedSpreadsheet = forwardRef<HostedGrid, HostedSpreadsheetProps>(
   const instance = useRef<HostedGrid | null>(null);
   const latest = useRef(props);
   const painted = useRef(props);
+  const rejected = useRef(false);
 
-  useCommitEffect(() => { latest.current = props; });
   useCommitEffect(() => {
     const p = latest.current;
     const grid = new HostedGrid(container.current!, {
@@ -49,13 +51,26 @@ export const HostedSpreadsheet = forwardRef<HostedGrid, HostedSpreadsheetProps>(
     const grid = instance.current;
     if (!grid) return;
     const prev = painted.current;
-    if (props.editable !== prev.editable) grid.setEditable(props.editable);
-    if (props.editOnTap !== prev.editOnTap) grid.setEditOnTap(props.editOnTap ?? false);
-    if (props.snapshot !== prev.snapshot) grid.applySnapshot(props.snapshot);
-    if (props.presence !== prev.presence) grid.setPresence(props.presence ?? []);
-    if (props.theme !== prev.theme) grid.setTheme(props.theme);
-    if (props.defaultColumnWidth !== prev.defaultColumnWidth) grid.setDefaultColumnWidth(props.defaultColumnWidth);
-    if (props.locale !== prev.locale) grid.setLocale(props.locale);
+    latest.current = props;
+    try {
+      grid.applyProjection({
+        snapshot: props.snapshot === prev.snapshot ? undefined : props.snapshot,
+        editable: props.editable, editOnTap: props.editOnTap ?? false,
+        presence: props.presence === prev.presence ? undefined : props.presence ?? [],
+        theme: props.theme, locale: props.locale, defaultColumnWidth: props.defaultColumnWidth,
+      });
+    } catch (error) {
+      latest.current = prev;
+      // The host can store the error in React state. Its rerender will offer
+      // the same rejected settings again, potentially with new object identities.
+      if (rejected.current) return;
+      rejected.current = true;
+      if (props.onProjectionError) props.onProjectionError(error);
+      else if (typeof globalThis.reportError === 'function') globalThis.reportError(error);
+      else console.error(error);
+      return;
+    }
+    rejected.current = false;
     painted.current = props;
   }, [props]);
   return <div ref={container} className={props.className} style={{position:'relative',overflow:'hidden',...props.style}} />;

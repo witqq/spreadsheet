@@ -5,6 +5,92 @@ import WebKit
 import WitSpreadsheet
 
 @MainActor final class EmbeddedTests: XCTestCase {
+    func testRejectedUpdatesPreserveTheMountedDraftPermissionsAndDocument() async throws {
+        let view = WKWebView(frame:CGRect(x:0,y:0,width:390,height:360))
+        let loaded = expectation(description:"Host page loaded")
+        let delegate = Loading(loaded)
+        view.navigationDelegate = delegate
+        view.loadHTMLString("""
+        <main id='table' style='position:relative;height:260px'></main>
+        <script>
+        document.addEventListener('witspreadsheetready', event => { window.sheet=event.detail.hosted })
+        </script>
+        """,baseURL:nil)
+        await fulfillment(of:[loaded],timeout:8)
+        var commands: [SpreadsheetCommand] = []
+        let controller = SpreadsheetController { cmd,_ in commands.append(cmd) }
+        let address = SpreadsheetAddress(rowId:"r",columnId:"a")
+        let initial = SpreadsheetSnapshot(columns:[.init(id:"a",title:"A")],rows:[.init(id:"r",cells:["2"])])
+        try await controller.mount(in:view,slotID:"table",snapshot:initial,editable:true)
+        let opened = try await controller.editCell(address,value:"007")
+        XCTAssertTrue(opened)
+        func inspect(_ script: String) async throws -> Bool {
+            try await withCheckedThrowingContinuation { reply in
+                view.evaluateJavaScript(script) { result,error in
+                    if let error { reply.resume(throwing:error) } else { reply.resume(returning:result as? Bool == true) }
+                }
+            }
+        }
+        let captured = try await inspect("""
+        window.acceptedEditor=document.querySelector('textarea');
+        window.acceptedWidth=window.acceptedEditor.getBoundingClientRect().width;
+        !!window.acceptedEditor;
+        """)
+        XCTAssertTrue(captured)
+        let draft = try await controller.flush()
+        var duplicate = initial
+        duplicate.rows.append(initial.rows[0])
+        var valid = initial
+        valid.rows[0].cells[0] = "11"
+        var invalidLimits = valid
+        invalidLimits.calculation = ["limits":.object(["maxDepth":.number(-1)])]
+        var invalidView = valid
+        invalidView.view = ["filters":.string("invalid")]
+        var invalidFilter = valid
+        invalidFilter.view = ["filters":.array([.object([
+            "columnId":.string("a"), "operator":.string("contains"), "value":.object(["toString":.string("text")])
+        ])])]
+        var invalidPolicy = valid
+        invalidPolicy.calculation = ["numericReferences":.string("off")]
+        var invalidBudget = valid
+        invalidBudget.calculation = ["limits":.number(-1)]
+        let updates: [(SpreadsheetSnapshot,Double,Bool)] = [
+            (duplicate,80,false),(initial,-1,false),(valid,-1,false),(invalidLimits,80,false),(invalidView,80,false),
+            (invalidFilter,80,true),(invalidFilter,80,false),(invalidPolicy,80,true),(invalidBudget,80,false)
+        ]
+        for (proposed,width,editable) in updates {
+            for _ in 0..<2 {
+                do {
+                    try await controller.update(snapshot:proposed,editable:editable,
+                        configuration:.init(appearance:.dark,defaultColumnWidth:width,editOnTap:false))
+                    XCTFail("An invalid projection was acknowledged")
+                } catch { }
+                let unchanged = try await inspect("""
+                window.sheet.engine.getCell(0,0).value===2 && window.sheet.engine.getConfig().editable &&
+                  document.querySelector('textarea')===window.acceptedEditor &&
+                  window.acceptedEditor.getBoundingClientRect().width===window.acceptedWidth
+                """)
+                XCTAssertTrue(unchanged)
+            }
+            try await controller.update(snapshot:initial,editable:true)
+            let stillEditing = try await controller.flush()
+            XCTAssertEqual(stillEditing,draft)
+            XCTAssertTrue(commands.isEmpty)
+        }
+        let accepted = try await controller.commitEditing()
+        XCTAssertTrue(accepted)
+        _ = try await controller.flush()
+        XCTAssertEqual(commands,[.setCells([.init(rowId:"r",columnId:"a",value:"007")])])
+        try await controller.update(snapshot:valid,editable:true)
+        let reopened = try await controller.editCell(address)
+        XCTAssertTrue(reopened)
+        let applied = try await controller.flush()
+        XCTAssertEqual(applied?.originalValue,"11")
+        XCTAssertEqual(applied?.value,"11")
+        await controller.unmount()
+        withExtendedLifetime(delegate) {}
+    }
+
     func testStandaloneMountRecoversAfterRejectedSnapshot() async throws {
         let valid = SpreadsheetSnapshot(columns:[.init(id:"c",title:"Value")],rows:[.init(id:"r",cells:["1"])])
         let invalid = SpreadsheetSnapshot(columns:valid.columns,rows:valid.rows + valid.rows)
@@ -47,7 +133,8 @@ import WitSpreadsheet
         await fulfillment(of:[loaded], timeout:8)
         let a = SpreadsheetAddress(rowId:"r",columnId:"a")
         let source = SpreadsheetSnapshot(columns:[.init(id:"a",title:"Units"),.init(id:"b",title:"Total")],
-            rows:[.init(id:"r",cells:["2","=A1*2"]),.init(id:"other",cells:["4","=A2*2"])])
+            rows:[.init(id:"r",cells:["2","=IF(TRUE,A1,#REF!)"]),.init(id:"other",cells:["4","=A3+1"]),
+                  .init(id:"empty",cells:["",""])])
         var deliveries = [(SpreadsheetCommand, UUID)]()
         var accept = false
         let first = SpreadsheetController { cmd, id in

@@ -44,8 +44,9 @@ export function rebaseFormulaReferences(previous: SpreadsheetSnapshot, proposed:
       const key = oldColumns.get(proposed.columns[column]?.id);
       if (key === undefined || previous.rows[prior].cells[key] !== source) continue;
       let end = 0, value = '';
-      const refs = scanFormulaReferences(source,previous.calculation?.limits);
-      if (refs instanceof FormulaError) continue;
+      const scan = scanFormulaReferences(source,previous.calculation?.limits);
+      if (scan instanceof FormulaError || scan.workbookScoped) continue;
+      const refs = scan.references;
       for (let i = 0; i < refs.length; i++) {
         const first = refs[i], next = refs[i+1];
         value += source.slice(end,first.start);

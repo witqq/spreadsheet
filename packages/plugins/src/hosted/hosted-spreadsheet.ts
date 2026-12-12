@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: BUSL-1.1
-import { BatchCellEditCommand, CellEditCommand, SpreadsheetEngine, lightTheme, enLocale } from '@witqq/spreadsheet';
-import type { CellValue, ContextMenuItem, FilterCondition, Selection } from '@witqq/spreadsheet';
+import { BatchCellEditCommand, CellEditCommand, SpreadsheetEngine, cellInput, lightTheme, enLocale } from '@witqq/spreadsheet';
+import type { CellValue, ContextMenuItem, Selection } from '@witqq/spreadsheet';
 import { ConditionalFormattingPlugin } from '../../conditional-format/src/index';
 import { createContextMenuPlugin } from '../../context-menu/src/index';
 import { DecoratorsPlugin } from '../../decorators/src/index';
 import { ExcelPlugin, readExcelSheet } from '../../excel/src/excel-plugin';
 import { FormulaPlugin } from '../../formula/src/index';
-import { FormulaError, FormulaErrorType } from '../../formula/src/types';
+import { parseCellKey } from '../../formula/src/dependency-graph';
 import { parseFormulaNumber } from '../../formula/src/tokenizer';
 import { ProgressiveLoaderPlugin } from '../../progressive-loader/src/index';
 import { RemoteCursorLayer } from '../collaboration/cursor-layer';
-import { indices } from './formula-rebase';
+import { checkPresentation, columnWidth, prepareSnapshot } from './prepare-snapshot';
 import type {
   HostedSpreadsheetOptions,
+  HostedSpreadsheetUpdate,
   SpreadsheetAddress,
   SpreadsheetCommand,
   SpreadsheetDraft,
@@ -73,13 +74,14 @@ export class HostedSpreadsheet {
   private generation = 0;
   private restoring?: Interaction;
   private draftAddress?: SpreadsheetAddress;
+  private prepared!: ReturnType<typeof prepareSnapshot>;
 
   constructor(
     private readonly container: HTMLElement,
     private readonly options: HostedSpreadsheetOptions,
   ) {
     this.options = { ...options };
-    this.applySnapshot(options.snapshot);
+    this.applyProjection(options);
     container.addEventListener('input', this.input);
   }
 
@@ -152,18 +154,15 @@ export class HostedSpreadsheet {
   }
 
   setEditable(editable: boolean): void {
-    if (this.options.editable === editable) return;
-    this.options.editable = editable;
-    this.applySnapshot(this.snapshot);
+    this.applyProjection({editable});
   }
 
   setTheme(theme?: HostedSpreadsheetOptions['theme']): void {
-    this.options.theme = theme;
-    this.grid.setTheme(theme ?? lightTheme);
+    this.applyProjection({theme});
   }
 
   setDefaultColumnWidth(width = 128): void {
-    if (!Number.isFinite(width) || width <= 0) throw new RangeError('Column width must be positive');
+    columnWidth(width);
     this.options.defaultColumnWidth = width;
     const saved = new Set(this.view.widths?.map(item => item.columnId));
     const updates = new Map<number, number>();
@@ -173,7 +172,7 @@ export class HostedSpreadsheet {
   }
 
   setEditOnTap(enabled: boolean): void {
-    this.options.editOnTap = enabled;
+    this.applyProjection({editOnTap:enabled});
   }
 
   /** Discard a failed or unsent operation. A delivery already in flight must settle first. */
@@ -196,8 +195,8 @@ export class HostedSpreadsheet {
       if (r === undefined || c === undefined) continue;
       const value = engineValue(this.snapshot.rows[r].cells[c]);
       const store = this.grid.getCellStore(), current = store.get(r,c);
-      if ((current?.formula ?? current?.value) === value) continue;
-      store.set(r,c,{ ...current, value, formula:undefined, type:undefined });
+      if (cellInput(current) === value) continue;
+      store.setInput(r,c,value);
       restored = true;
     }
     if (restored) {
@@ -211,16 +210,44 @@ export class HostedSpreadsheet {
   }
 
   setLocale(locale?: HostedSpreadsheetOptions['locale']): void {
-    this.options.locale = locale;
-    this.grid.setLocale(locale ?? enLocale);
-    for (const item of this.menuItems()) this.grid.registerContextMenuItem(item);
+    this.applyProjection({locale});
   }
 
   /** Render a confirmed snapshot without recording it as a new user edit. */
   applySnapshot(snapshot: SpreadsheetSnapshot): void {
+    this.applyProjection({snapshot});
+  }
+
+  applyProjection(update: HostedSpreadsheetUpdate): void {
     if (this.disposed) throw new Error('Spreadsheet has been destroyed');
-    const rowIndices = indices(snapshot.rows);
-    const columnIndices = indices(snapshot.columns);
+    checkPresentation(update);
+    const editable = update.editable ?? this.options.editable;
+    const snapshot = update.snapshot === undefined ? this.snapshot : update.snapshot;
+    const requestedWidth = 'defaultColumnWidth' in update
+      ? columnWidth(update.defaultColumnWidth === undefined ? 128 : update.defaultColumnWidth) : undefined;
+    const width = requestedWidth !== (this.options.defaultColumnWidth ?? 128) ? requestedWidth : undefined;
+    const prepared = update.snapshot !== undefined || editable !== this.options.editable
+      ? prepareSnapshot(snapshot,this.options.resolveImage) : undefined;
+    // All document and configuration inputs have been prepared. Start the visible update here.
+    this.options.editable = editable;
+    if (width !== undefined) this.options.defaultColumnWidth = width;
+    if (update.editOnTap !== undefined) this.options.editOnTap = update.editOnTap;
+    if (prepared) this.renderSnapshot(snapshot,prepared);
+    if (width !== undefined) this.setDefaultColumnWidth(width);
+    if ('theme' in update && update.theme !== this.options.theme) {
+      this.options.theme = update.theme;
+      this.grid.setTheme(update.theme ?? lightTheme);
+    }
+    if ('locale' in update && update.locale !== this.options.locale) {
+      this.options.locale = update.locale;
+      this.grid.setLocale(update.locale ?? enLocale);
+      for (const item of this.menuItems()) this.grid.registerContextMenuItem(item);
+    }
+    if (update.presence !== undefined) this.renderPresence(update.presence);
+  }
+
+  private renderSnapshot(snapshot: SpreadsheetSnapshot, prepared: ReturnType<typeof prepareSnapshot>): void {
+    this.prepared = prepared;
     if (this.grid && this.sameShape(snapshot)) {
       this.updateCells(snapshot);
       return;
@@ -231,14 +258,13 @@ export class HostedSpreadsheet {
     this.grid?.destroy();
     this.snapshot = snapshot;
     this.view = snapshot.view ?? {};
-    this.rowIndices = rowIndices;
-    this.columnIndices = columnIndices;
-    const widths = new Map(this.view.widths?.map(({ columnId, pixels }) => [columnId, pixels]));
-    const columns = snapshot.columns.map(({ id, title }) => ({
+    this.rowIndices = prepared.rows;
+    this.columnIndices = prepared.columns;
+    const columns = snapshot.columns.map(({ id, title }, col) => ({
       key: id,
       title,
       compactHeader: true,
-      width: widths.get(id) ?? this.options.defaultColumnWidth ?? 128,
+      width: prepared.widths.get(col) ?? this.options.defaultColumnWidth ?? 128,
     }));
     this.loading = snapshot.rows.length >= 1000;
     const grid = new SpreadsheetEngine({
@@ -273,7 +299,7 @@ export class HostedSpreadsheet {
       this.applyView();
       if (this.restoring) this.restoreInteraction(this.restoring);
       this.restoring = undefined;
-      this.setPresence(this.cursors);
+      this.renderPresence(this.cursors);
       this.applying = false;
       grid.requestRender();
       this.options.onReady?.(grid);
@@ -419,7 +445,7 @@ export class HostedSpreadsheet {
       this.grid.clearFilters();
       this.applyView();
       if (interaction) this.restoreInteraction(interaction);
-      this.setPresence(this.cursors);
+      this.renderPresence(this.cursors);
     }
     this.applying = false;
     this.grid.requestRender();
@@ -427,17 +453,14 @@ export class HostedSpreadsheet {
 
   private installFormulas(): void {
     const policy = this.snapshot.calculation;
-    const errors = new Map<string, FormulaError>();
-    for (const cell of policy?.errors ?? []) {
-      const row = this.rowIndices.get(cell.rowId), col = this.columnIndices.get(cell.columnId);
-      if (row === undefined || col === undefined) continue;
-      const error = new FormulaError(FormulaErrorType.VALUE, cell.message);
-      errors.set(row + ':' + col, error);
+    const errors = this.prepared.errors;
+    for (const [key,error] of errors) {
+      const {row,col} = parseCellKey(key);
       const store = this.grid.getCellStore();
       store.set(row, col, { value: null, ...store.get(row,col), displayValue: error.type });
     }
     this.grid.installPlugin(new FormulaPlugin({
-      boundToSheet:true, limits:policy?.limits, numericReferences:policy?.numericReferences,
+      boundToSheet:true, limits:this.prepared.limits, numericReferences:policy?.numericReferences,
       resolveReference: (r,c,v,isFormula) => {
         const error = errors.get(r + ':' + c);
         if (error) return error;
@@ -519,7 +542,7 @@ export class HostedSpreadsheet {
           direction,
         })),
       });
-      this.setPresence(this.cursors);
+      this.renderPresence(this.cursors);
     });
     grid.on('columnResizeEnd', ({ colIndex, newWidth }) => {
       const columnId = this.snapshot.columns[colIndex]?.id;
@@ -550,7 +573,7 @@ export class HostedSpreadsheet {
       } else {
         this.changeView({ ...other, filters });
       }
-      this.setPresence(this.cursors);
+      this.renderPresence(this.cursors);
     });
     grid.on('linkClick', (...args) => {
       const cell = args[0] as { row: number; col: number };
@@ -630,55 +653,11 @@ export class HostedSpreadsheet {
     const grid = this.grid;
     const format = new ConditionalFormattingPlugin();
     grid.installPlugin(format);
-    for (const rule of this.view.conditionalFormatting ?? []) {
-      const startRow = this.rowIndices.get(rule.range.startRowId);
-      const endRow = this.rowIndices.get(rule.range.endRowId);
-      const startCol = this.columnIndices.get(rule.range.startColumnId);
-      const endCol = this.columnIndices.get(rule.range.endColumnId);
-      if (
-        startRow === undefined ||
-        endRow === undefined ||
-        startCol === undefined ||
-        endCol === undefined
-      )
-        continue;
-      format.addRule({ ...rule, range: {
-        startRow: Math.min(startRow,endRow), endRow: Math.max(startRow,endRow),
-        startCol: Math.min(startCol,endCol), endCol: Math.max(startCol,endCol),
-      } });
-    }
-    for (const { rowId, columnId, expanded, link, imageUrl, ...metadata } of this.view.decorators ??
-      []) {
-      const row = this.rowIndices.get(rowId);
-      const col = this.columnIndices.get(columnId);
-      if (row !== undefined && col !== undefined)
-        grid.getCellStore().setMetadata(row, col, {
-          ...metadata,
-          treeExpanded: expanded,
-          link: link && { url: link.url, label: link.title },
-          imageUrl: imageUrl && this.options.resolveImage?.(imageUrl),
-        });
-    }
-    const sort = (this.view.sort ?? []).flatMap(({ columnId, direction }) => {
-      const col = this.columnIndices.get(columnId);
-      return col === undefined ? [] : [{ col, direction }];
-    });
-    grid.sortBy(sort);
-    const simple = this.view.filter;
-    const filters =
-      this.view.filters ??
-      (simple
-        ? [{ columnId: simple.columnId, operator: 'contains' as const, value: simple.text }]
-        : []);
-    const byColumn = new Map<number, FilterCondition[]>();
-    for (const { columnId, ...condition } of filters) {
-      const col = this.columnIndices.get(columnId);
-      if (col === undefined) continue;
-      const conditions = byColumn.get(col) ?? [];
-      conditions.push({ ...condition, col });
-      byColumn.set(col, conditions);
-    }
-    for (const [col, conditions] of byColumn) grid.setColumnFilter(col, conditions);
+    for (const rule of this.prepared.rules) format.addRule(rule);
+    for (const {row,col,metadata} of this.prepared.decorators)
+      grid.getCellStore().setMetadata(row,col,metadata);
+    grid.sortBy(this.prepared.sort);
+    for (const [col,conditions] of this.prepared.filters) grid.setColumnFilter(col,conditions);
   }
 
   selectCell(address: SpreadsheetAddress): void {
@@ -709,6 +688,10 @@ export class HostedSpreadsheet {
   commitEditing(): boolean { return this.grid.getInlineEditor()?.commitAndClose('programmatic') ?? true; }
 
   setPresence(cursors: readonly SpreadsheetPresence[]): void {
+    this.applyProjection({presence:cursors});
+  }
+
+  private renderPresence(cursors: readonly SpreadsheetPresence[]): void {
     this.cursors = cursors;
     for (const prior of this.cursorLayer.getCursors())
       this.cursorLayer.removeCursor(prior.clientId);
@@ -740,7 +723,8 @@ export class HostedSpreadsheet {
       id: documentId(),
       cells: Array<string>(columns.length).fill(''),
     }));
-    for (const { row, col, value } of sheet.cells) rows[row].cells[col] = String(value);
+    for (const { row, col, value, literalSource } of sheet.cells)
+      rows[row].cells[col] = literalSource ?? String(value);
     this.send({
       type: 'replaceTable',
       snapshot: {

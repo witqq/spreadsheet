@@ -14,6 +14,8 @@ export interface CommandManagerConfig {
   onAfterUndo?: CommandCallback;
   /** Called after a command is redone. */
   onAfterRedo?: CommandCallback;
+  /** Called after undo or redo has notified all mutation subscribers. */
+  onHistoryApplied?: (command: Command, direction: 'undo' | 'redo') => void;
 }
 
 /**
@@ -32,12 +34,14 @@ export class CommandManager {
   private readonly onAfterExecute?: CommandCallback;
   private readonly onAfterUndo?: CommandCallback;
   private readonly onAfterRedo?: CommandCallback;
+  private readonly onHistoryApplied?: CommandManagerConfig['onHistoryApplied'];
 
   constructor(config?: CommandManagerConfig) {
     this.historyLimit = config?.historyLimit ?? 100;
     this.onAfterExecute = config?.onAfterExecute;
     this.onAfterUndo = config?.onAfterUndo;
     this.onAfterRedo = config?.onAfterRedo;
+    this.onHistoryApplied = config?.onHistoryApplied;
   }
 
   /** Execute a command and push it to the undo stack. Clears redo stack. */
@@ -63,6 +67,7 @@ export class CommandManager {
     this.redoStack.push(command);
     this.onAfterUndo?.(command);
     this.subscribers.forEach((handler) => handler(command, 'undo'));
+    this.onHistoryApplied?.(command, 'undo');
     return command;
   }
 
@@ -74,6 +79,7 @@ export class CommandManager {
     this.undoStack.push(command);
     this.onAfterRedo?.(command);
     this.subscribers.forEach((handler) => handler(command, 'redo'));
+    this.onHistoryApplied?.(command, 'redo');
     return command;
   }
 

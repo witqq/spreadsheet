@@ -14,7 +14,7 @@ export { FormulaPlugin, FORMULA_PLUGIN_NAME } from '../formula/src/index';
 export { evaluateFormula, FormulaError, FormulaErrorType, FormulaBudget } from '../formula/src/index';
 export type { FormulaEvaluationOptions, FormulaLimits, FormulaResult, CellValueResolver } from '../formula/src/index';
 export { formulaReferences } from '../formula/src/references';
-export { parseFormulaNumber } from '../formula/src/tokenizer';
+export { parseFormulaNumber, escapeCellText, literalCellText } from '../formula/src/tokenizer';
 export type { FormulaReference } from '../formula/src/references';
 export { FormulaComputeEngine } from '../formula/src/formula-compute-engine';
 export type { FormulaCalculationSettings, ComputeResult } from '../formula/src/formula-compute-engine';
@@ -27,8 +27,8 @@ export {
   evaluateComparison,
   interpolateColor,
 } from '../conditional-format/src/index';
-export { ExcelPlugin, EXCEL_PLUGIN_NAME } from '../excel/src/index';
-export type { ExcelImportResult, ExcelExportOptions } from '../excel/src/index';
+export { ExcelPlugin, EXCEL_PLUGIN_NAME, readExcelSheet } from '../excel/src/index';
+export type { ExcelImportResult, ExcelExportOptions, ExcelSheet } from '../excel/src/index';
 export {
   CollaborationPlugin,
   transform as otTransform,
@@ -60,7 +60,7 @@ export { HostedSpreadsheet } from './hosted/hosted-spreadsheet';
 export { rebaseFormulaReferences } from './hosted/formula-rebase';
 export type { FormulaRebaseEdit } from './hosted/formula-rebase';
 export type {
-  HostedSpreadsheetOptions, SpreadsheetAddress, SpreadsheetColumn, SpreadsheetCommand, SpreadsheetDraft,
+  HostedSpreadsheetOptions, HostedSpreadsheetUpdate, SpreadsheetAddress, SpreadsheetColumn, SpreadsheetCommand, SpreadsheetDraft,
   SpreadsheetPresence, SpreadsheetRow, SpreadsheetSelection, SpreadsheetSnapshot, SpreadsheetViewSettings,
 } from './hosted/types';
 export {

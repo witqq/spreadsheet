@@ -2,7 +2,7 @@
 // Copyright (c) 2025 witqq contributors
 
 import type { CellRange, CellValue } from '../types/interfaces';
-import type { CellStore } from '../model/cell-store';
+import { cellInput, type CellStore } from '../model/cell-store';
 import type { SelectionManager } from '../selection/selection-manager';
 import type { LayoutEngine } from '../renderer/layout-engine';
 import type { ScrollManager } from '../renderer/scroll-manager';
@@ -360,7 +360,7 @@ export class AutofillManager {
           // Skip hidden cells in merged regions in target area
           if (this.mergeManager?.isHiddenCell(physR, c)) continue;
           if (this.isCellEditable && !this.isCellEditable(r, c)) continue;
-          const oldValue = this.cellStore.get(physR, c)?.value ?? null;
+          const oldValue = cellInput(this.cellStore.get(physR, c));
           edits.push({ row: physR, col: c, oldValue, newValue: extended[i] });
         }
       }
@@ -386,7 +386,7 @@ export class AutofillManager {
           // Skip hidden cells in merged regions in target area
           if (this.mergeManager?.isHiddenCell(physR, c)) continue;
           if (this.isCellEditable && !this.isCellEditable(r, c)) continue;
-          const oldValue = this.cellStore.get(physR, c)?.value ?? null;
+          const oldValue = cellInput(this.cellStore.get(physR, c));
           edits.push({ row: physR, col: c, oldValue, newValue: extended[i] });
         }
       }
@@ -409,13 +409,20 @@ export class AutofillManager {
     }
   }
 
+  private fillValue(row: number, col: number): CellValue {
+    const data = this.cellStore.get(row, col);
+    // Keep numeric and date sequences. Repeating text needs its input so a
+    // leading '=' in a literal or formula result cannot become a new formula.
+    return typeof data?.value === 'string' ? cellInput(data) : data?.value ?? null;
+  }
+
   private getColumnValues(range: CellRange, col: number): CellValue[] {
     const values: CellValue[] = [];
     for (let r = range.startRow; r <= range.endRow; r++) {
       const physR = this.dataView.getPhysicalRow(r);
       // Skip hidden cells in merged regions — only read anchor values
       if (this.mergeManager?.isHiddenCell(physR, col)) continue;
-      values.push(this.cellStore.get(physR, col)?.value ?? null);
+      values.push(this.fillValue(physR, col));
     }
     return values;
   }
@@ -426,7 +433,7 @@ export class AutofillManager {
     for (let c = range.startCol; c <= range.endCol; c++) {
       // Skip hidden cells in merged regions — only read anchor values
       if (this.mergeManager?.isHiddenCell(physRow, c)) continue;
-      values.push(this.cellStore.get(physRow, c)?.value ?? null);
+      values.push(this.fillValue(physRow, c));
     }
     return values;
   }

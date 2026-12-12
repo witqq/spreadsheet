@@ -58,6 +58,7 @@
     "node": ">=24.20.0"
   },
   "overrides": {
+    "svgo@4.1.0": { "css-what": "8.1.0" },
     "typedoc": { "minimatch": "6.2.3" },
     "js-beautify@2.0.3": {
       "glob": "14.0.7",

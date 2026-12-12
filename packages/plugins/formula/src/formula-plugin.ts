@@ -2,6 +2,8 @@
 // Copyright (c) 2025 witqq contributors
 
 import type { SpreadsheetPlugin, PluginAPI, CellChangeEvent } from '@witqq/spreadsheet';
+import { BatchCellEditCommand } from '@witqq/spreadsheet';
+import { literalCellText } from './tokenizer';
 import { FormulaWorkerBridge } from './formula-worker-bridge';
 import { FormulaComputeEngine, type ComputeResult, type FormulaCalculationSettings } from './formula-compute-engine';
 import type { FormulaLimits } from './budget';
@@ -26,6 +28,8 @@ export class FormulaPlugin implements SpreadsheetPlugin {
   private bridge: FormulaWorkerBridge | null = null;
   private settings: FormulaCalculationSettings = {};
   private calculator = new FormulaComputeEngine();
+  private unsubscribeBatch?: () => void;
+  private generation = 0;
 
   constructor(private readonly options: FormulaPluginOptions = {}) {}
 
@@ -40,6 +44,10 @@ export class FormulaPlugin implements SpreadsheetPlugin {
     bus.on('cellChange',this.change);
     bus.on('commandUndo',this.reload);
     bus.on('commandRedo',this.reload);
+    // Paste and autofill update a complete range without a cellChange event.
+    this.unsubscribeBatch = api.engine.getCommandManager().subscribe((command,direction) => {
+      if (direction === 'execute' && command instanceof BatchCellEditCommand) this.reload();
+    });
     this.reload();
   }
 
@@ -48,6 +56,8 @@ export class FormulaPlugin implements SpreadsheetPlugin {
     bus?.off('cellChange',this.change);
     bus?.off('commandUndo',this.reload);
     bus?.off('commandRedo',this.reload);
+    this.unsubscribeBatch?.();
+    this.unsubscribeBatch = undefined;
     this.api=undefined;
     this.bridge?.destroy();
     this.bridge=null;
@@ -65,14 +75,30 @@ export class FormulaPlugin implements SpreadsheetPlugin {
   }
 
   private reload = (): void => {
-    if (!this.api) return;
-    this.configure();
-    const cells = Array.from(this.api.engine.getCellStore().entries(), ({row,col,data}) =>
-      ({row,col,value:data.value,formula:data.formula}));
-    if (this.bridge) {
-      if (cells.length) this.receive(this.bridge.recalculateAll(cells));
-    } else this.apply(this.calculator.recalculateAll(cells));
+    void this.recalculate();
   };
+
+  /** Rebuild dependencies after a bulk replacement. Await worker results before export. */
+  recalculate(): Promise<void> | void {
+    if (!this.api) return;
+    this.generation++;
+    this.configure();
+    const store = this.api.engine.getCellStore();
+    const cells = Array.from(store.entries(), ({row,col,data}) => {
+      const value = data.literalSource ?? data.value;
+      if (!data.formula && !data.literalSource) this.displayLiteral(row,col,value);
+      return {row,col,value,formula:data.formula};
+    });
+    if (this.bridge) return this.receive(this.bridge.recalculateAll(cells));
+    this.apply(this.calculator.recalculateAll(cells));
+  }
+
+  private displayLiteral(row: number, col: number, source: unknown): void {
+    if (!this.api || typeof source !== 'string') return;
+    const store = this.api.engine.getCellStore();
+    if (literalCellText(source) !== undefined && store.get(row,col)?.literalSource !== source)
+      store.setInput(row,col,source);
+  }
 
   private change = (event: CellChangeEvent): void => {
     if (!this.api) return;
@@ -83,19 +109,20 @@ export class FormulaPlugin implements SpreadsheetPlugin {
       else this.apply(this.calculator.processFormula(row,col,value));
     } else {
       const store=this.api.engine.getCellStore(), cell=store.get(row,col);
-      if (cell?.formula) {
-        const {formula:_formula,type:_type,...rest}=cell;
-        store.set(row,col,rest);
-      }
+      if (cell?.formula || cell?.literalSource !== undefined && cell.literalSource !== value)
+        store.setInput(row,col,value);
+      else this.displayLiteral(row,col,value);
       if(this.bridge) this.receive(this.bridge.cellChanged(row,col,value));
       else this.apply(this.calculator.cellChanged(row,col,value));
     }
   };
 
-  private receive(request: Promise<ComputeResult[]>): void {
-    const current=this.bridge;
-    request.then(results => {if(this.api && this.bridge===current)this.apply(results);}, () => {
-      if (!this.api || this.bridge!==current) return;
+  private receive(request: Promise<ComputeResult[]>): Promise<void> {
+    const current=this.bridge, generation=this.generation;
+    return request.then(results => {
+      if(this.api && this.bridge===current && this.generation===generation)this.apply(results);
+    }, () => {
+      if (!this.api || this.bridge!==current || this.generation!==generation) return;
       this.bridge=null;
       current?.destroy();
       this.reload();
@@ -107,7 +134,7 @@ export class FormulaPlugin implements SpreadsheetPlugin {
     if (!engine || !results.length) return;
     const store=engine.getCellStore();
     for (const {row,col,value,formula} of results)
-      store.set(row,col,{...store.get(row,col),value,formula,type:'formula'});
+      store.set(row,col,{...store.get(row,col),value,formula,literalSource:undefined,type:'formula'});
     engine.getDirtyTracker()?.markDirty('cell-update');
     engine.requestRender();
   }

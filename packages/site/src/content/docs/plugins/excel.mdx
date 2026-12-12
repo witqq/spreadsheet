@@ -35,7 +35,13 @@ engine.installPlugin(excelPlugin);
 importExcel(buffer: ArrayBuffer, sheetIndex?: number): Promise<ExcelImportResult>
 ```
 
-Reads an `.xlsx` file buffer and returns structured data ready to apply to the table.
+Reads the selected worksheet, replaces the grid's cells and merged regions, and returns its column definitions and row count. The first row supplies the headers.
+
+Finish or cancel any active cell edit before loading a workbook. If an editor is open when the file has been read, the import rejects and leaves the draft and the current sheet intact. Retry after closing the editor. A successful replacement starts with empty undo and redo stacks and a clean list of changed cells.
+
+Local formulas retain their source and cached result when imported with `ExcelPlugin` alone. Install `FormulaPlugin` to recalculate the sheet on import and update dependent values as you edit. Await `importExcel` before reading the results or exporting again. The import waits for the configured calculation worker.
+
+Text that starts with `=` stays text, including a cached result from another worksheet. For example, the cell value and the string in the exported workbook are both `=A1+2`. The editor shows `'=A1+2` so the value can be pasted or restored without evaluating it. An original apostrophe before the equals sign appears twice in the editor. This works with `ExcelPlugin` alone.
 
 ```ts
 interface ExcelImportResult {
@@ -50,40 +56,55 @@ Features:
 - Preserves column widths from the Excel file
 - Handles merged regions
 
-### File Input Example
+### Open a workbook with an unknown column count
+
+The direct plugin uses the mounted grid's column definitions. If a sheet needs more columns than the grid provides, `importExcel` rejects before replacing any cells or clearing the history. Use `readExcelSheet(buffer, sheetIndex)` to read the definitions before mounting a new grid. In React, give each workbook a new key so the grid mounts with its own headers and widths. The example opens a new document each time you choose a file. Save edits to the current document before switching files.
+
+The hosted grid already sends the worksheet dimensions to your writer in the replacement command.
 
 ```tsx
-import { ExcelPlugin } from '@witqq/spreadsheet-plugins';
-import { Spreadsheet, SpreadsheetRef } from '@witqq/spreadsheet-react';
+import { useEffect, useRef, useState } from 'react';
+import { ExcelPlugin, FormulaPlugin, readExcelSheet } from '@witqq/spreadsheet-plugins';
+import { Spreadsheet, type SpreadsheetRef, type ColumnDef } from '@witqq/spreadsheet-react';
 
 function App() {
   const ref = useRef<SpreadsheetRef>(null);
-  const excelRef = useRef<ExcelPlugin>();
-  const [columns, setColumns] = useState<ColumnDef[]>([]);
-  const [data, setData] = useState<Record<string, unknown>[]>([]);
+  const excelRef = useRef<ExcelPlugin | null>(null);
+  const [file, setFile] = useState<{ id: string; buffer: ArrayBuffer; columns: ColumnDef[] }>();
+  const [message, setMessage] = useState('');
 
   useEffect(() => {
+    if (!file || !ref.current) return;
     const plugin = new ExcelPlugin();
     excelRef.current = plugin;
-    ref.current?.installPlugin(plugin);
-  }, []);
+    ref.current.installPlugin(new FormulaPlugin());
+    ref.current.installPlugin(plugin);
+    plugin.importExcel(file.buffer).catch(error => {
+      if (excelRef.current === plugin) setMessage(String(error));
+    });
+    return () => { excelRef.current = null; };
+  }, [file]);
 
-  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !excelRef.current) return;
-
-    const buffer = await file.arrayBuffer();
-    const result = await excelRef.current.importExcel(buffer);
-
-    setColumns(result.columns);
-    // Data is applied to the engine internally;
-    // update React state to match
-  };
+  async function openWorkbook(input: File) {
+    try {
+      const buffer = await input.arrayBuffer();
+      const { columns } = await readExcelSheet(buffer);
+      setMessage('');
+      setFile({ id: crypto.randomUUID(), buffer, columns });
+    } catch (error) {
+      setMessage(String(error));
+    }
+  }
 
   return (
     <div>
-      <input type="file" accept=".xlsx,.xls" onChange={handleImport} />
-      <Spreadsheet ref={ref} columns={columns} data={data} />
+      <input type="file" accept=".xlsx" onChange={event => {
+        const selected = event.currentTarget.files?.[0];
+        if (selected) void openWorkbook(selected);
+      }} />
+      {message && <p role="alert">{message}</p>}
+      {file && <Spreadsheet key={file.id} ref={ref} columns={file.columns}
+        editable style={{ height: 360 }} />}
     </div>
   );
 }
@@ -98,6 +119,8 @@ exportExcel(options?: ExcelExportOptions): Promise<ArrayBuffer>
 ```
 
 Exports the current table data as an `.xlsx` file buffer.
+
+The exported area includes trailing blank rows up to the grid's current row count and the optional `maxRows` limit. The header occupies a separate row. Only cells and complete merged regions inside the exported area are written. A formula such as `=IF(TRUE,A1,#REF!)` keeps its local reference when the workbook is reopened. References to other worksheets use the result cached in the workbook, including cached Excel errors.
 
 ```ts
 interface ExcelExportOptions {

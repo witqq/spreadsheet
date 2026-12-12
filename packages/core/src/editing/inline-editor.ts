@@ -12,7 +12,7 @@
 
 import type { LayoutEngine } from '../renderer/layout-engine';
 import type { ScrollManager } from '../renderer/scroll-manager';
-import type { CellStore } from '../model/cell-store';
+import { cellInput, type CellStore } from '../model/cell-store';
 import type { DataView } from '../dataview/data-view';
 import type { CellValue } from '../types/interfaces';
 import type { SpreadsheetTheme } from '../themes/theme-types';
@@ -154,8 +154,7 @@ export class InlineEditor {
     // Read current cell value (translate logical → physical for CellStore access)
     const physRow = this.config.dataView.getPhysicalRow(row);
     const cellData = this.config.cellStore.get(physRow, col);
-    // For formula cells, show the raw formula string for editing
-    this.originalValue = original !== undefined ? original : cellData?.formula ?? cellData?.value ?? null;
+    this.originalValue = original !== undefined ? original : cellInput(cellData);
 
     // Create textarea
     this.textarea = document.createElement('textarea');

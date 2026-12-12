@@ -8,6 +8,7 @@
  */
 
 import type { ContextMenuItem } from './context-menu-manager';
+import { cellInput } from '../model/cell-store';
 import { InsertRowCommand, DeleteRowCommand } from '../commands/row-commands';
 import { BatchCellEditCommand } from '../commands/batch-cell-edit-command';
 import type { CellEdit } from '../commands/batch-cell-edit-command';
@@ -48,8 +49,7 @@ export function createDefaultMenuItems(locale?: ResolvedLocale): ContextMenuItem
         for (let row = range.startRow; row <= range.endRow; row++) {
           const physRow = dataView.getPhysicalRow(row);
           for (let col = range.startCol; col <= range.endCol; col++) {
-            const cell = cellStore.get(physRow, col);
-            const oldValue = cell?.value ?? null;
+            const oldValue = cellInput(cellStore.get(physRow, col));
             if (oldValue !== null) {
               edits.push({ row: physRow, col, oldValue, newValue: null });
             }
@@ -114,8 +114,7 @@ export function createDefaultMenuItems(locale?: ResolvedLocale): ContextMenuItem
               for (let c = 0; c < rows[r].length; c++) {
                 const targetCol = startCol + c;
                 if (targetCol > maxCol) break;
-                const oldCell = cellStore.get(physRow, targetCol);
-                const oldValue = oldCell?.value ?? null;
+                const oldValue = cellInput(cellStore.get(physRow, targetCol));
                 const raw = rows[r][c];
                 const newValue = raw === '' ? null : isNaN(Number(raw)) ? raw : Number(raw);
                 edits.push({ row: physRow, col: targetCol, oldValue, newValue });

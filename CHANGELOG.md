@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.7.0] — 2026-12-05
+## [0.7.0] — 2026-12-12
 
 ### Added
 
@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Bundle SheetJS and its license for offline XLSX. Preserve cell source strings, formula coordinates and column widths when exchanging workbooks.
+- Preserve trailing blank rows and local formulas containing error literals in XLSX. Limit exported cells and merged regions to the requested area of the current grid.
+- Keep the active draft, document and permissions when a mounted spreadsheet rejects invalid settings.
 - Render numeric formula results using number formatting, fit header titles around active indicators, and retain editor focus while resizing the hosted grid.
 - Preserve conditional formatting after row and column reordering, update tap-to-edit preferences on mounted tables, and open the row context menu with a long press on iPhone.
 - Verify Swift resource bytes, ESM and CommonJS packages, and NodeNext declarations during coordinated release checks.

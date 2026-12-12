@@ -40,6 +40,7 @@ public final class SpreadsheetController: NSObject, ObservableObject {
     private var token = ""
     private var documentURL: URL?
     private var editable = false
+    private var projection: (id: UUID, task: Task<Void, Error>)?
 
     public init(onCommand: @escaping (SpreadsheetCommand, UUID) async throws -> Void) {
         self.onCommand = onCommand
@@ -86,9 +87,22 @@ public final class SpreadsheetController: NSObject, ObservableObject {
 
     public func update(snapshot: SpreadsheetSnapshot, editable: Bool,
                        configuration: SpreadsheetConfiguration = .init(), presence: [SpreadsheetPresence] = []) async throws {
-        self.editable = editable
+        let session = token
+        guard !session.isEmpty else { throw SpreadsheetBridgeError.unavailable }
         let state = SessionState(snapshot: snapshot, editable: editable, configuration: configuration, presence: presence)
-        _ = try await invoke("update", ["state": try Self.object(state)])
+        let encoded = try Self.object(state)
+        let previous = projection?.task
+        let id = UUID()
+        let task = Task { @MainActor in
+            if let previous { _ = await previous.result }
+            guard token == session else { throw SpreadsheetBridgeError.unavailable }
+            _ = try await invoke("update", ["state": encoded])
+            guard token == session else { throw SpreadsheetBridgeError.unavailable }
+            self.editable = editable
+        }
+        projection = (id,task)
+        defer { if projection?.id == id { projection = nil } }
+        try await task.value
     }
 
     public func selectCell(_ address: SpreadsheetAddress) async throws {
@@ -148,6 +162,7 @@ public final class SpreadsheetController: NSObject, ObservableObject {
     }
 
     private func disconnect() {
+        projection = nil
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: token, contentWorld: .page)
         token = ""
         handler = nil
@@ -196,7 +211,13 @@ public final class SpreadsheetController: NSObject, ObservableObject {
             let delivery = try Self.decode(Delivery.self, body)
             if event == "onPending" { onPending?(delivery.command, delivery.id) }
             else {
-                guard editable else { throw SpreadsheetBridgeError.unavailable }
+                // A concurrent role change is authoritative only after its complete projection settles.
+                while let pending = projection {
+                    _ = await pending.task.result
+                    if projection?.id == pending.id { break }
+                }
+                guard message.name == token, Self.documentIdentity(view.url) == documentURL, editable
+                else { throw SpreadsheetBridgeError.unavailable }
                 try await onCommand(delivery.command, delivery.id)
             }
         case "onDraftChange", "onDraftOpen": onDraftChange?(try Self.decode(SpreadsheetDraft.self, body))

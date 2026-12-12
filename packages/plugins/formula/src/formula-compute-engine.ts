@@ -10,7 +10,7 @@
  */
 
 import { DependencyGraph, cellKey, parseCellKey, extractDependencies } from './dependency-graph';
-import { formulaBody, tokenize } from './tokenizer';
+import { formulaBody, literalCellText, tokenize } from './tokenizer';
 import { parse, type ASTNode } from './parser';
 import { evaluate } from './evaluator';
 import { FormulaError, FormulaErrorType } from './types';
@@ -122,10 +122,11 @@ export class FormulaComputeEngine {
 
   cellChanged(row: number, col: number, value: unknown): ComputeResult[] {
     const key = cellKey(row,col), context = this.context();
-    if (this.requiresRegistration) return this.rebuildWith(key, value, context);
+    const text = literalCellText(value);
+    if (this.requiresRegistration) return this.rebuildWith(key, text ?? value, context, false);
     this.formulas.delete(key);
     this.dependencyDepth.delete(key);
-    this.cellValues.set(key,value);
+    this.cellValues.set(key,text ?? value);
     try {
       this.graph.removeDependencies(key,context.budget);
     } catch (error) {
@@ -141,8 +142,10 @@ export class FormulaComputeEngine {
     const context = this.context();
     for (const cell of cells) {
       const key = cellKey(cell.row,cell.col);
-      this.cellValues.set(key,cell.value);
-      const source = typeof cell.value === 'string' && cell.value.startsWith('=') ? cell.value : cell.formula;
+      this.cellValues.set(key,cell.formula ? cell.value : literalCellText(cell.value) ?? cell.value);
+      // Recalculation receives both the authored source and the last computed
+      // result. A text result can itself start with a formula marker.
+      const source = cell.formula ?? (typeof cell.value === 'string' && cell.value.startsWith('=') ? cell.value : undefined);
       if (source) this.register(key,source,context);
     }
     return this.calculate(this.formulas.keys(),true,context);
@@ -182,9 +185,9 @@ export class FormulaComputeEngine {
   }
 
   /** Re-register sources after a rejected edge or a cycle. Literal cells need no graph traversal. */
-  private rebuildWith(key: string, value: unknown, context: Pass): ComputeResult[] {
+  private rebuildWith(key: string, value: unknown, context: Pass, isFormula = true): ComputeResult[] {
     this.cellValues.set(key, value);
-    const newSource = typeof value === 'string' && value.startsWith('=') ? value : undefined;
+    const newSource = isFormula && typeof value === 'string' ? value : undefined;
     if (newSource === undefined) this.formulas.delete(key);
     this.dependencyDepth.delete(key);
     try {

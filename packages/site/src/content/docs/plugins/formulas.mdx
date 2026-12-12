@@ -46,6 +46,12 @@ Formulas start with `=` and are entered in any cell:
 =AVERAGE(C1:C50) * 1.1
 ```
 
+### Text beginning with an equals sign
+
+Enter `'=1+1` to display the text `=1+1`. Enter `''=1+1` to display `'=1+1`. Editing, copying and undoing preserve the source, including the leading apostrophe. A formula such as `=IF(TRUE,"=A1",0)` returns text and keeps its original expression for the next calculation.
+
+For source strings in a hosted snapshot, use `escapeCellText(text)` from `@witqq/spreadsheet-plugins` when importing plain text. `literalCellText(source)` returns the decoded text for escaped input and `undefined` otherwise. Pass the original source to the calculator. In a grid, `cellInput(engine.getCell(row, col))` from `@witqq/spreadsheet` reads the editable source. Read the cell's `value` for its result.
+
 ### Cell References
 
 | Syntax | Description |

@@ -32,6 +32,8 @@ Use the draft lifecycle callbacks to retain unfinished text by row and column ID
 
 For touch input, the hosted component accepts a live `editOnTap` prop. A single tap selects a cell when this is false and opens its editor when true. Updating the prop preserves the mounted controller.
 
+Use `onProjectionError` to display an error when the mounted grid rejects an update. The grid retains the last accepted snapshot, command handlers and active input. The callback receives the first error in a series of rejected updates. Supply corrected props to resume normal updates and enable the next error notification. Without a callback the browser reports the error.
+
 ### Local row data
 
 ```tsx

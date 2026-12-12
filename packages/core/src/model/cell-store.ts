@@ -7,6 +7,20 @@ function cellKey(row: number, col: number): string {
   return `${row}:${col}`;
 }
 
+/** A leading apostrophe quotes formula-like input, including a quoted apostrophe. */
+export function literalCellText(source: unknown): string | undefined {
+  return typeof source === 'string' && /^'+=/.test(source) ? source.slice(1) : undefined;
+}
+
+/** Source to edit, copy or record in undo history. */
+export function cellInput(data?: CellData): CellValue {
+  if (data?.formula !== undefined) return data.formula;
+  if (data?.literalSource !== undefined) return data.literalSource;
+  // A raw value can itself start with an apostrophe. Replaying it as input
+  // must not strip an apostrophe belonging to the caller.
+  return literalCellText(data?.value) === undefined ? data?.value ?? null : "'" + data!.value;
+}
+
 /**
  * Sparse cell storage using Map with "row:col" string keys.
  * Only stores non-empty cells — O(1) get/set/delete.
@@ -37,13 +51,24 @@ export class CellStore {
     this._version++;
   }
 
+  /** Programmatic replacement supplies a value, not a quoted editor input. */
   setValue(row: number, col: number, value: CellValue): void {
-    const existing = this.get(row, col);
-    if (existing) {
-      this.set(row, col, { ...existing, value });
-    } else {
-      this.set(row, col, { value });
-    }
+    this.replaceContent(row, col, value);
+  }
+
+  /** Replace the input before calculation so a previous source cannot override it. */
+  setInput(row: number, col: number, value: CellValue): void {
+    const text = literalCellText(value);
+    this.replaceContent(row, col, text ?? value, text === undefined ? undefined : String(value));
+  }
+
+  private replaceContent(row: number, col: number, value: CellValue, source?: string): void {
+    const data = { ...this.get(row, col), value };
+    delete data.formula;
+    if (source !== undefined) data.literalSource = source;
+    else delete data.literalSource;
+    if (data.type === 'formula') delete data.type;
+    this.set(row, col, data);
   }
 
   delete(row: number, col: number): boolean {

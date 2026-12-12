@@ -53,7 +53,7 @@ export class MergeCellsCommand implements Command {
   execute(): void {
     this.mergeManager.merge(this.region);
     if (this.value !== undefined) {
-      this.cellStore.setValue(this.region.startRow, this.region.startCol, this.value);
+      this.cellStore.setInput(this.region.startRow, this.region.startCol, this.value);
     }
   }
 

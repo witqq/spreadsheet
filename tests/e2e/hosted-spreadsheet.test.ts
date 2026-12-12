@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { join } from 'node:path';
-import type { HostedSpreadsheet, SpreadsheetCommand } from '../../packages/plugins/src/index';
+import * as XLSX from '../../packages/plugins/excel/vendor/xlsx.mjs';
+import type { HostedSpreadsheet, HostedSpreadsheetUpdate, SpreadsheetCommand } from '../../packages/plugins/src/index';
 
 declare global {
   interface Window {
@@ -58,6 +59,112 @@ test('host-owned grid retains an active draft by ID, calculates, and round-trips
   await expect(page.getByRole('grid')).toBeVisible();
   expect(await page.evaluate(() => window.sheet.engine.getCell(1, 1)?.value)).toBe(7);
   const grid = page.getByRole('grid');
+  const exchanged = await page.evaluate(async () => {
+    const sheet = window.sheet;
+    const columns = ['a','b','c','d'].map(id=>({id,title:id}));
+    const source = ['1','=IF(TRUE,A1,#REF!)','=A2+1','=IF(TRUE,A1,"Sheet!A3 [x] ""quotes""")'];
+    sheet.applySnapshot({columns,rows:[{id:'one',cells:source},{id:'empty',cells:['','','','']}]});
+    const bytes = await sheet.exportExcel();
+    await sheet.importExcel(bytes);
+    const imported = window.commands.at(-1);
+    if (imported?.type !== 'replaceTable') throw new Error('Missing workbook');
+    sheet.applySnapshot(imported.snapshot);
+    const before = sheet.engine.getCell(0,2)?.value;
+    const [first,blank] = imported.snapshot.rows;
+    sheet.applySnapshot({...imported.snapshot,rows:[{...first,cells:['9',...first.cells.slice(1)]},blank]});
+    return {bytes:Array.from(new Uint8Array(bytes)), rows:imported.snapshot.rows.map(r=>r.cells), before,
+      dependent:sheet.engine.getCell(0,1)?.value,stillInSheet:sheet.engine.getCell(0,2)?.value};
+  });
+  const wb = XLSX.read(Uint8Array.from(exchanged.bytes).buffer,{type:'array'});
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  expect(ws['!ref']).toBe('A1:D3');
+  expect(ws.B2).toMatchObject({f:'IF(TRUE,A2,#REF!)'});
+  expect(ws.C2).toMatchObject({f:'A3+1'});
+  expect(ws.A3).toBeUndefined();
+  expect(exchanged.rows).toEqual([['1','=IF(TRUE,A1,#REF!)','=A2+1','=IF(TRUE,A1,"Sheet!A3 [x] ""quotes""")'],['','','','']]);
+  expect([exchanged.before,exchanged.dependent,exchanged.stillInSheet]).toEqual([1,9,1]);
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Source'],['=A1+2']]),'Other Sheet');
+  ws.B2 = {t:'n',v:73,f:"'Other Sheet'!A3"};
+  ws.C2 = {t:'s',v:'=A1+2',f:"'Other Sheet'!A2"};
+  ws.D2 = {t:'s',v:'=A1+2',f:'IF(A2=1,"=A1+2",#REF!)'};
+  ws.B3 = {t:'s',v:'='+'a'.repeat(8190),f:"'Other Sheet'!A2"};
+  const external = XLSX.write(wb,{type:'array',bookType:'xlsx'});
+  const cached = await page.evaluate(async bytes=>{
+    await window.sheet.importExcel(Uint8Array.from(bytes).buffer);
+    const command=window.commands.at(-1);
+    if(command?.type!=='replaceTable') throw new Error('Missing import');
+    const sheet=window.sheet;
+    sheet.applySnapshot(command.snapshot);
+    const read=()=>[1,2,3].map(col=>sheet.engine.getCell(0,col)?.value);
+    const longText='='+'a'.repeat(8190);
+    const preservedBefore=sheet.engine.getCell(1,1)?.value===longText;
+    const initial=read();
+    const [first,blank]=command.snapshot.rows;
+    sheet.applySnapshot({...command.snapshot,rows:[{...first,cells:['9',...first.cells.slice(1)]},blank]});
+    return {initial,updated:read(),formula:sheet.engine.getCell(0,3)?.formula,
+      preserved:preservedBefore && sheet.engine.getCell(1,1)?.value===longText};
+  },Array.from(new Uint8Array(external)));
+  expect(cached).toEqual({initial:[73,'=A1+2','=A1+2'],updated:[73,'=A1+2','#REF!'],formula:'=IF(A1=1,"=A1+2",#REF!)',preserved:true});
+  const preserved=await page.evaluate(()=>{
+    const sheet=window.sheet;
+    const columns=[{id:'a',title:'A'},{id:'b',title:'B'}];
+    sheet.applySnapshot({columns,rows:[{id:'r',cells:['2','3']}]});
+    sheet.editCell({rowId:'r',columnId:'a'},'007');
+    const editor=document.querySelector('textarea');
+    const outcomes=[];
+    for (const editable of [true,false]) {
+      try {
+        sheet.applyProjection({editable,snapshot:{columns,rows:[{id:'r',cells:['11',{toString:'text'} as unknown as string]}]}});
+      } catch {
+        outcomes.push([sheet.engine.getCell(0,0)?.value,sheet.engine.getConfig().editable,
+          editor===document.querySelector('textarea'),editor?.value]);
+      }
+    }
+    return outcomes;
+  });
+  expect(preserved).toEqual([[2,true,true,'007'],[2,true,true,'007']]);
+  const projection = await page.evaluate(async () => {
+    const sheet = window.sheet;
+    const { RemoteCursorLayer }: typeof import('../../packages/plugins/src/index') =
+      await import(new URL('/index.js', location.href).href);
+    const editor = document.querySelector('textarea');
+    const peer = { clientId: 'peer', name: 'Peer', color: '#0055aa', rowId: 'r', columnId: 'b' };
+    sheet.setPresence([peer]);
+    const next = {
+      snapshot: { columns: [{id:'a',title:'A'},{id:'b',title:'B'}], rows: [{id:'r',cells:['11','3']}] },
+      defaultColumnWidth: 150, presence: [], locale: { formatLocale: 'ru-RU' },
+    };
+    const state = () => ({
+      value: sheet.engine.getCell(0,0)?.value, theme: sheet.engine.getTheme().name,
+      width: sheet.engine.getLayoutEngine()!.getColumnWidth(0), editable: sheet.engine.isCellEditable(0,0),
+      locale: sheet.engine.getLocale().formatLocale,
+      peers: sheet.engine.getRenderLayer(RemoteCursorLayer)!.getCursors().map(cursor => cursor.name),
+      focused: editor === document.activeElement, draft: editor?.value,
+    });
+    const theme = sheet.engine.getTheme();
+    const invalid = { ...next, theme: { name: 'bad' } };
+    const rejected = [];
+    for (const update of [
+      invalid, invalid,
+      { ...next, editable: false, theme: { ...theme, dimensions: { ...theme.dimensions, rowHeight: NaN } } },
+      { ...next, locale: { formatLocale: 'not_a_locale' } },
+      { ...next, locale: { datePicker: { weekLabels: ['Monday'] } } },
+      { ...next, presence: [{ ...peer, name: {} }] },
+      { ...next, editable: 'false' }, { ...next, editOnTap: 1 },
+    ]) {
+      try { sheet.applyProjection(update as HostedSpreadsheetUpdate); }
+      catch { rejected.push(state()); }
+    }
+    sheet.applyProjection({ ...next, theme: { ...theme, name: 'custom' } });
+    return { rejected, accepted: state() };
+  });
+  expect(projection.rejected).toEqual(Array(8).fill({
+    value: 2, theme: 'light', width: 128, editable: true, locale: 'en-US', peers: ['Peer'], focused: true, draft: '007',
+  }));
+  expect(projection.accepted).toEqual({
+    value: 11, theme: 'custom', width: 150, editable: true, locale: 'ru-RU', peers: [], focused: true, draft: '007',
+  });
+  await page.reload();await expect(grid).toBeVisible();
   const narrow = await page.evaluate(async () => {
     const sheet=window.sheet;
     sheet.setDefaultColumnWidth(79);
