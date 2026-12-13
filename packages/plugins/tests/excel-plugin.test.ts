@@ -31,6 +31,16 @@ describe('ExcelPlugin', () => {
     expect(output.A3.f).toBeUndefined();
   });
 
+  it('exports definition widths without a mounted layout', async () => {
+    const columns = [120,80,160,210].map((width,i) => ({
+      key:String(i), title:String(i), width, hidden:i===1,
+    }));
+    const engine = new SpreadsheetEngine({ columns, rowCount:1 });
+    plugin.install({engine, getPluginState:vi.fn(), setPluginState:vi.fn()});
+    const result = await readExcelSheet(await plugin.exportExcel());
+    expect(result.columns.map(col=>col.width)).toEqual([120,80,160,210]);
+  });
+
   it('exports the requested physical row extent without filling sparse rows', async () => {
     const engine = {getConfig:()=>({columns:[{title:'Value',width:100}]}),
       getRowCount:()=>3,getCellStore:()=>({entries:()=>[]}),getMergeManager:()=>({getAllRegions:()=>[]})};

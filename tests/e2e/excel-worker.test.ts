@@ -167,3 +167,43 @@ test('Excel reports the full sheet and accepts input only when there is a visibl
   await grid.press('F2');
   await expect(page.locator('textarea')).toHaveValue('9');
 });
+
+for (const hidden of [['B'], ['A','B','D'], ['A','B','C','D']]) {
+  test(`Excel exports widths by header with hidden ${hidden.join(',')}`, async ({ page }) => {
+    await openGrid(page);
+    const files = await page.evaluate(async hidden => {
+      window.sheet.destroy();
+      const { SpreadsheetEngine }: typeof import('../../packages/core/src/index') =
+        await import(new URL('/core.js', location.href).href);
+      const { ExcelPlugin }: typeof import('../../packages/plugins/src/index') =
+        await import(new URL('/index.js', location.href).href);
+      const columns = ['A','B','C','D'].map((key,i) => ({
+        key, title:key, width:[120,80,160,210][i], hidden:hidden.includes(key),
+      }));
+      const grid = new SpreadsheetEngine({ columns, rowCount:1 });
+      const excel = new ExcelPlugin();
+      grid.mount(document.querySelector('main')!);
+      grid.installPlugin(excel);
+      try {
+        const store = grid.getCellStore();
+        store.setValue(0,0,9);
+        store.setValue(0,1,7);
+        store.setValue(0,2,3);
+        store.set(0,3,{ value:12, formula:'=A1+C1' });
+        const write = async () => Array.from(new Uint8Array(await excel.exportExcel()));
+        const initial = await write();
+        const c = columns.filter(col=>!col.hidden).findIndex(col=>col.key==='C');
+        if (c >= 0) grid.applyColumnWidths(new Map([[c,252]]));
+        return [initial, await write()];
+      } finally { grid.destroy(); }
+    },hidden);
+    for (const [index, bytes] of files.entries()) {
+      const ws = XLSX.read(Uint8Array.from(bytes),{type:'array',cellStyles:true}).Sheets.Sheet1;
+      expect(['A','B','C','D'].map(col=>ws[col+'1'].v)).toEqual(['A','B','C','D']);
+      expect(['A','B','C','D'].map(col=>ws[col+'2'].v)).toEqual([9,7,3,12]);
+      expect(ws.D2.f).toBe('A2+C2');
+      const c = index===1 && !hidden.includes('C') ? 252 : 160;
+      expect(ws['!cols']?.map(col=>col.wpx)).toEqual([120,80,c,210]);
+    }
+  });
+}

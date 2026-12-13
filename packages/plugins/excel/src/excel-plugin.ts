@@ -200,10 +200,13 @@ export class ExcelPlugin implements SpreadsheetPlugin {
       });
     }
 
-    // Set column widths
-    ws['!cols'] = columns.map((col, index) => ({
-      wpx: engine.getLayoutEngine?.()?.getColumnWidth(index) ?? col.width,
-    }));
+    // XLSX keeps every column. Layout widths are indexed by visible columns only.
+    const layout = engine.getLayoutEngine?.();
+    let visible = 0;
+    ws['!cols'] = columns.map(col => {
+      if (!layout || col.hidden) return { wpx: col.width };
+      return { wpx: layout.getColumnWidth(visible++) };
+    });
 
     // Preserve only complete merges, leaving any in-bounds anchor value intact.
     const regions = engine.getMergeManager().getAllRegions().filter(region =>

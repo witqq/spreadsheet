@@ -120,7 +120,9 @@ exportExcel(options?: ExcelExportOptions): Promise<ArrayBuffer>
 
 Exports the current table data as an `.xlsx` file buffer.
 
-The exported area includes trailing blank rows up to the grid's current row count and the optional `maxRows` limit. The header occupies a separate row. Only cells and complete merged regions inside the exported area are written. A formula such as `=IF(TRUE,A1,#REF!)` keeps its local reference when the workbook is reopened. References to other worksheets use the result cached in the workbook, including cached Excel errors.
+The workbook includes the first 16,384 defined columns in their original order. Columns hidden in the grid count toward this XLSX limit. Visible columns use their current layout widths. Hidden columns use the widths in their definitions and remain visible in the exported workbook. Without a mounted layout the exporter uses the column definitions for every width.
+
+The exported area includes trailing blank rows up to the grid's current row count and the optional `maxRows` limit. The header occupies a separate row. An XLSX sheet can contain at most 1,048,576 rows including that header. Only cells and complete merged regions inside the exported area are written. A formula such as `=IF(TRUE,A1,#REF!)` keeps its local reference when the workbook is reopened. References to other worksheets use the result cached in the workbook, including cached Excel errors.
 
 ```ts
 interface ExcelExportOptions {
