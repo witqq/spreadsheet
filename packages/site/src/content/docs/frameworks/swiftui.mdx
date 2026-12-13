@@ -1,0 +1,84 @@
+---
+title: "SwiftUI and WebKit"
+description: "Embed an offline spreadsheet in an iPhone app and save document changes through a Swift writer."
+---
+
+## Add the package
+
+In Xcode, add `https://github.com/witqq/spreadsheet.git` to Package Dependencies and link the **WitSpreadsheet** product. The package targets iOS 16 or later and requires Swift tools 5.9 or later. Swift Package Manager includes the engine, plugins, standalone page and offline Excel parser through its resource bundle.
+
+The example application at `Examples/SwiftUI/SpreadsheetExample.xcodeproj` has a local package dependency and can run on an iPhone simulator.
+
+## Display an editable document
+
+Give each document its own `SpreadsheetController`. Pass a `SpreadsheetSnapshot` containing stable row and column IDs, column titles, and source strings in column order. Formulas begin with `=`. A command names the affected row and column IDs even when the displayed order changes.
+
+Store the source strings from commands unchanged. For example, the source `'=A1` displays the literal text `=A1`, while `=A1` references the first data cell. The source `''=A1` preserves an apostrophe in the displayed text.
+
+```swift
+import SwiftUI
+import WitSpreadsheet
+
+struct TableScreen: View {
+    let snapshot: SpreadsheetSnapshot
+    let controller: SpreadsheetController
+    let canEdit: Bool
+
+    var body: some View {
+        SpreadsheetView(snapshot: snapshot, controller: controller, editable: canEdit)
+            .frame(minHeight: 180)
+    }
+}
+```
+
+Create the controller with an asynchronous writer. Apply edits to the document, persist the command UUID together with the change, then supply the confirmed snapshot to the view. Return after acceptance. If the writer throws, the grid reports the failure through `onError`, rolls back the edit or view change and keeps the command for recovery.
+
+Keep the command and UUID from `onPending` and save drafts with `onDraftChange`. The grid delivers cell batches in order. If a filter follows a pending sort, the grid creates the filter's `setView` command and UUID after the writer answers the sort request. A rejected sort stays out of the filter command.
+
+The `SpreadsheetCommand` cases cover cell edits, row and column insertion or deletion, view settings and replacement by a workbook. The `view` dictionary uses the hosted spreadsheet schema for widths, sort order, filters, conditional formatting and decorators. The `calculation` dictionary carries reference policy, calculation limits and disputed source cells. Remote images require an explicit resolver in the host page. Standalone sheets use local resources.
+
+When a command changes row or column order, build the new layout, call `try next.rebaseFormulaReferences(from: previous)`, and persist the resulting snapshot. The method looks up the original targets of A1 operands by row and column ID. For example, inserting a row before A1 moves `$A$1` to `$A$2`, while the string literal `"A1"` keeps its text. A deleted target becomes `#REF!`. The package runs its bundled reference parser through the system JavaScriptCore framework, so a writer can perform the operation while its table is off screen.
+
+Set `SpreadsheetConfiguration.editOnTap` to control single-tap editing. Updating the configuration applies the setting to the current table. A stationary long press on a row number opens its context menu. Long presses inside the editor keep the system text menu.
+
+The Swift writer forwards the snapshot's calculation limits to the shared scanner. A malformed cell operand such as `A0` stays editable in its original spelling. A formula whose body exceeds the source limit also keeps its original text. The surrounding layout change and other valid formulas can still be saved. A snapshot with invalid row or column IDs throws before any formula edit is applied.
+
+## Share selections
+
+Forward the selection from `onSelectionChange` to peers through the separate `presence` argument. Copy `SpreadsheetSelection.ranges` into `SpreadsheetPresence` when supplied. Each `SpreadsheetRange` selects every listed column in every listed row. Both lists must be nonempty. This keeps gaps visible when peers use different filters. Endpoints alone describe a single rectangle. Remove the cursor when the selection is `nil`.
+
+When you unmount the controller or replace its session, `onSelectionChange` receives a final `nil` if a selection was active. Clear only that session’s cursor. Other controllers on the same page keep their selections.
+
+```swift
+import WitSpreadsheet
+
+func peerCursor(_ selection: SpreadsheetSelection) -> SpreadsheetPresence {
+    SpreadsheetPresence(clientId: "peer", name: "Sam", color: "#236fa5",
+        rowId: selection.rowId, columnId: selection.columnId,
+        endRowId: selection.endRowId, endColumnId: selection.endColumnId,
+        ranges: selection.ranges)
+}
+```
+
+## Finish or recover a cell edit
+
+The controller applies updates in order. If `update(snapshot:editable:configuration:presence:)` throws because the input is invalid, the mounted grid keeps the last accepted document, permissions and draft. Correct the input and retry the update. Each attempt validates the proposed settings, including updates that change only the column width.
+
+While a write is pending, changing presence preserves local input. After delivery, an update reapplies the confirmed cell sources even if the snapshot matches an earlier document.
+
+- `flush()` waits for submitted commands, dependent changes and WebKit notifications. It throws if any command still needs acknowledgement. On success it returns the current draft with its original value and leaves the editor open. To submit that draft before leaving, check that `commitEditing()` succeeds first, then call `try await controller.flush()`.
+- `commitEditing()` submits the editor contents. If another snapshot changed the original cell, the editor stays open and `onConflict` receives the draft. Offer `commitEditing(force: true)` after the user chooses to apply that input.
+- `editCell(_:value:originalValue:)` restores a saved draft. It returns false while the table is loading, when the target no longer exists or when edit access has been revoked. Keep detached input in the host for recovery.
+- `retryCommand(_:)` retries a failed command with its original UUID. A refused undo or redo restores the accepted edit to its original history stack. If that entry is no longer available at the top, retry returns `false` without sending a write.
+- Wait for `onReady` before retrying a cell edit during row loading. A duplicate request or a stale view can also return `false`. Discard a stale view and repeat the gesture on the latest document.
+- `discardCommand(_:)` removes a failed or unsent command. A command in flight must settle first. Discarding a refused undo or redo keeps the accepted edit in history.
+
+## Mount a table inside an existing page
+
+After a trusted local `WKWebView` document has loaded, call `try await controller.mount(in: webView, slotID: id, snapshot: snapshot, editable: canEdit)`. Give the slot a nonzero height and relative positioning. Multiple slots in one document each have a separate controller. Use `update(snapshot:editable:configuration:presence:)` when the host changes the model. Call `unmount(from:)` before discarding the page. A different page requires a fresh mount.
+
+A trusted page can attach a synchronous listener to the slot's bubbling `witspreadsheetconfigure` event to provide editing hooks via `event.detail.options`. A supplied `beforeCommit` handles conflict decisions in that page. Other hooks include editor accessibility labels, draft and selection changes, pending operations, errors, link handling, theme, locale and a host-approved image resolver. The Swift writer still receives the command and acknowledges it. The `witspreadsheetready` event exposes `event.detail.hosted` and `event.detail.engine` to an existing page toolbar after each grid mount.
+
+## Import and export a workbook
+
+Call `exportExcel()` for workbook `Data`. Use `SpreadsheetWorkbookDocument(data:)` with SwiftUI's `fileExporter` to open the system destination picker. Pass selected local file data to `importExcel(_:)`, then call `flush()` to await the replacement command. The first worksheet supplies column headers and cell sources. Importing uses the package's bundled SheetJS parser and applies the hosted import cell limit. The bundled SheetJS license accompanies the runtime.

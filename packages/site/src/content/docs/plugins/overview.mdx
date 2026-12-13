@@ -90,6 +90,83 @@ tableRef.current?.removePlugin('my-plugin');
 | `CollaborationPlugin` | `@witqq/spreadsheet-plugins` | Real-time OT collaboration with remote cursors |
 | `ProgressiveLoaderPlugin` | `@witqq/spreadsheet-plugins` | Non-blocking large dataset loading with progress overlay |
 
+## Application-owned documents
+
+`HostedSpreadsheet` connects the grid and official plugins to immutable `SpreadsheetSnapshot` values containing columns, rows and optional `SpreadsheetViewSettings`. A row carries original strings in column order. Stable string IDs identify rows and columns through sorting, filtering and structural changes.
+
+```ts
+import { HostedSpreadsheet, type SpreadsheetSnapshot } from '@witqq/spreadsheet-plugins';
+
+let snapshot: SpreadsheetSnapshot = {
+  columns: [{ id: 'quantity', title: 'Quantity' }, { id: 'total', title: 'Total' }],
+  rows: [{ id: 'order', cells: ['3', '=A1*2'] }],
+};
+const container = document.createElement('div');
+container.style.cssText = 'position:relative;width:100%;height:240px';
+document.body.append(container);
+const sheet = new HostedSpreadsheet(container, {
+  snapshot,
+  editable: true,
+  onCommand(command) {
+    if (command.type !== 'setCells') throw new Error('This example accepts cell edits only');
+    const rows = snapshot.rows.map(row => ({ ...row, cells: [...row.cells] }));
+    for (const edit of command.edits) {
+      const row = rows.find(row => row.id === edit.rowId);
+      const col = snapshot.columns.findIndex(col => col.id === edit.columnId);
+      if (!row || col < 0) throw new Error('The target no longer exists');
+      row.cells[col] = edit.value;
+    }
+    snapshot = { ...snapshot, rows };
+    sheet.applySnapshot(snapshot);
+  },
+  onCommandError(error) { console.error(error); },
+});
+sheet.setPresence([{
+  clientId: 'peer', name: 'Sam', color: '#236fa5', rowId: 'order', columnId: 'total',
+  ranges: [{ rowIds: ['order'], columnIds: ['quantity', 'total'] }],
+}]);
+```
+
+### Save commands
+
+A `SpreadsheetCommand` describes a cell batch, row or column insertion or deletion, view change, or whole-table replacement from Excel. Capture the command and ID in `onPending(command, id)`, which runs synchronously when the grid creates the command. Your application owns authentication, transport and durable storage. Check permissions and deduplicate by ID in your writer. Resolve `onCommand(command, id)` after acceptance or reject it to report failure.
+
+The grid delivers `setCells` batches in order. Each `setView` carries a complete view. If the user filters while a sort is pending, the filter appears immediately. The grid creates the filter command and its ID only after the writer answers the sort request. A rejected sort stays out of that command. Revoking edit access drops view changes that have no command yet and blocks further delivery. The writer must still settle requests in flight.
+
+To submit an open draft before leaving, check that `sheet.commitEditing()` returns `true`. Use `await sheet.flush()` to wait for scheduled writes and dependent commands. This leaves any open editor untouched and rejects if commands still require acknowledgement. Call `sheet.destroy()` when removing the grid.
+
+Undoing or redoing a column resize sends a `setView` command just like dragging the column boundary. Persist that view along with the rest of the document. When a later confirmed width supersedes a local one, the grid removes stale resize history for that column. A filter queued behind the resize keeps the confirmed width.
+
+If you press Undo twice before the writer answers the first request, the second move waits. It runs only if the writer accepts the first move and the same history entry is still next. After a refusal, resolve or discard the failed request before trying again.
+
+### Recover from a failed write
+
+The grid rolls back a rejected edit or view change, calls `onCommandError(error, command, id)` and keeps the command in `pendingCommands`. A failed new edit leaves no undo step. A refused undo or redo restores the accepted edit to its original history stack.
+
+- Use `await sheet.retryCommand(id)` to resubmit the same command and ID while editable. Check the boolean result. A refused undo or redo can resume only if its entry is still available at the top of the original stack. Otherwise the method returns `false` without sending a write.
+- A duplicate request for a queued or in-flight command returns `false`. Retry a failed cell batch after `onReady` if rows are loading. If newer settings would be lost by resending a full view, the retry also returns `false`. Discard the stale command and apply the desired change to the current view as a new gesture.
+- Use `sheet.discardCommand(id)` to drop a failed or unsent command. It returns `false` for an unknown ID or a request in flight. Discarding a refused undo or redo leaves the accepted edit intact.
+
+### Apply confirmed data
+
+Pass the latest confirmed document to `applySnapshot`, even if it matches an earlier snapshot. An update to presence during a pending write preserves local input. After delivery, the supplied snapshot determines the cell sources and formula results. Replacing a source invalidates history entries that touch it. Independent edits remain undoable within the same grid. A structural rebuild clears positional history.
+
+The active draft follows its row and column IDs through reordering. Save the draft passed to `onDraftChange` and restore interrupted input with `editCell(address, value, originalValue)`. The original value is the source when editing began. Undo restores the input displaced at commit. `onDetachedDraft` reports a draft whose target disappeared or became read-only.
+
+### Share a selection
+
+Forward the complete `onSelectionChange` result with the participant's `clientId`, `name` and `color` to other clients through `setPresence`. When filtering hides the active cell, the callback reports the new target or `null` if no cell remains. Remove that participant's cursor on `null`. Use `setPresence([])` to clear all cursors.
+
+For multi-cell and disjoint selections, `ranges` takes precedence over the optional `endRowId` and `endColumnId`. Each `SpreadsheetRange` includes every pairing of its nonempty `rowIds` and `columnIds` lists. For example, selecting rows A and C in a filtered view highlights only A and C for a peer who can also see B. Peers that omit `ranges` can still send a single cell or two endpoints.
+
+### Configure the document
+
+View settings support sort keys, column widths, a contains filter, general engine filters, conditional-format rules and decorators. An explicit `filters` list takes precedence over `filter`. The application allows image URLs through `resolveImage` and receives link actions through `onLink`.
+
+Return an approved URL from `resolveImage`, or return `undefined` to block the image. When the policy changes, apply the current snapshot again. In React, render the hosted component with the updated callback or omit it to disable images. The grid updates the cell metadata before offscreen images become visible. This prevents new requests to revoked URLs. It does not erase the browser cache.
+
+Formula references use source row order. The application updates raw A1 formulas in its confirmed documents when inserting or moving rows. Hosted Excel import uses the first sheet and its first row as headers. Hosted documents carry values, supported formulas and column widths. External workbook references use cached values. Merged cells, macros and workbook-wide settings fall outside this snapshot format.
+
 ## Custom Plugin Example
 
 A plugin that highlights the active row:
@@ -124,7 +201,8 @@ const activeRowPlugin: SpreadsheetPlugin = {
 ## Installing Plugins in React
 
 ```tsx
-import { Spreadsheet, SpreadsheetRef } from '@witqq/spreadsheet-react';
+import { useEffect, useRef } from 'react';
+import { Spreadsheet, type SpreadsheetRef } from '@witqq/spreadsheet-react';
 import { FormulaPlugin, ConditionalFormattingPlugin } from '@witqq/spreadsheet-plugins';
 
 function App() {

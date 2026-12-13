@@ -15,6 +15,8 @@ A decorator occupies one of four positions relative to cell content:
 
 Render order: underlay → left → right → text/custom → overlay.
 
+With `DecoratorsPlugin` installed, `metadata.link.url` adds a clickable icon that reserves 16 pixels on the right. A positive `metadata.progress` draws a bar behind the content. Both can share a cell with a right-aligned, conditionally colored number. Clearing change status or undoing an edit preserves these decorations. In a hosted document, set `link` and `progress` on a `view.decorators` entry and handle the URL in `onLink`.
+
 ## Interfaces
 
 ```ts

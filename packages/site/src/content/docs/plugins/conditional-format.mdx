@@ -31,7 +31,7 @@ engine.installPlugin(cfPlugin);
 
 ### Value Condition
 
-Apply a style when a cell value matches a comparison:
+Apply `bgColor` or `textColor` when a cell value matches a comparison. The grid paints the background beneath the text. A text color preserves the number format, font, alignment and space reserved for decorators.
 
 ```ts
 interface ValueCondition {
@@ -67,11 +67,11 @@ interface DataBarCondition {
 }
 ```
 
-> **Note:** `showValue` is accepted in the condition but is currently a no-op — cell values are always shown alongside data bars and icons.
+The bar sits behind the cell content. `showValue` has no effect on a data bar.
 
 ### Icon Set
 
-Display an icon based on value thresholds:
+An icon replaces the formatted number. The grid uses the highest threshold the value reaches, falling back to the lowest threshold. `showValue` has no effect on an icon set. An explicit `CellData.displayValue`, including a calculation error such as `#VALUE!`, takes precedence over the icon.
 
 ```ts
 interface IconSetCondition {
@@ -135,7 +135,7 @@ cfPlugin.addRule(rule);
 const rule = ConditionalFormattingPlugin.createDataBar(
   { startRow: 0, startCol: 4, endRow: 99, endCol: 4 },
   '#638ec6',
-  { minValue: 0, maxValue: 100, showValue: true }
+  { minValue: 0, maxValue: 100 }
 );
 cfPlugin.addRule(rule);
 ```
@@ -145,8 +145,7 @@ cfPlugin.addRule(rule);
 ```ts
 const rule = ConditionalFormattingPlugin.createIconSet(
   { startRow: 0, startCol: 5, endRow: 99, endCol: 5 },
-  'arrows',
-  { showValue: true }
+  'arrows'
 );
 cfPlugin.addRule(rule);
 ```
@@ -208,7 +207,7 @@ function App() {
 const progressRule = ConditionalFormattingPlugin.createDataBar(
   { startRow: 0, startCol: 3, endRow: 49, endCol: 3 },
   '#5b9bd5',
-  { minValue: 0, maxValue: 100, showValue: true }
+  { minValue: 0, maxValue: 100 }
 );
 cfPlugin.addRule(progressRule);
 ```
@@ -218,8 +217,7 @@ cfPlugin.addRule(progressRule);
 ```ts
 const statusRule = ConditionalFormattingPlugin.createIconSet(
   { startRow: 0, startCol: 4, endRow: 49, endCol: 4 },
-  'arrows',
-  { showValue: false }
+  'arrows'
 );
 cfPlugin.addRule(statusRule);
 ```

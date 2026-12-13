@@ -68,14 +68,14 @@ export class CellTextLayer implements RenderLayer {
         if (!col) continue;
 
         const cellData = this.cellStore.get(physRow, c);
-        if (!cellData || cellData.value == null) continue;
+        if (!cellData || (cellData.value == null && cellData.displayValue == null)) continue;
 
         const cellStyle = cellData.style?.style;
         const shouldWrap = cellStyle?.textWrap ?? col.wrapText ?? false;
         if (!shouldWrap) continue;
 
         const cellType = col.type ?? cellData.type ?? this.typeRegistry.detectType(cellData.value);
-        const renderer = this.typeRegistry.get(cellType);
+        const renderer = this.typeRegistry.get(cellType, cellData.value);
 
         // Custom cell type renderers with measureHeight take priority
         if (renderer.measureHeight) {
@@ -87,9 +87,10 @@ export class CellTextLayer implements RenderLayer {
         }
 
         // Default: use text measure cache for wrapped text height
-        if (renderer.render) continue; // Custom-rendered cells without measureHeight — skip
+        if (renderer.render && cellData.displayValue == null) continue;
 
-        const text = renderer.format(cellData.value, cellData, physRow, c, col);
+        const text = cellData.displayValue ?? this.typeRegistry.getTextFormat(physRow, c, cellData)?.displayValue
+          ?? renderer.format(cellData.value, cellData, physRow, c, col);
         if (text === '') continue;
 
         const cr = colRects[c];
@@ -217,7 +218,7 @@ export class CellTextLayer implements RenderLayer {
       const physRow = this.dataView.getPhysicalRow(r);
 
       const cellData = this.cellStore.get(physRow, c);
-      if (!cellData || cellData.value == null) continue;
+      if (!cellData || (cellData.value == null && cellData.displayValue == null)) continue;
 
       const cr = colRects[c];
       if (!cr) continue;
@@ -248,7 +249,7 @@ export class CellTextLayer implements RenderLayer {
       }
 
       const cellType = col.type ?? cellData.type ?? this.typeRegistry.detectType(rawValue);
-      const renderer = this.typeRegistry.get(cellType);
+      const renderer = this.typeRegistry.get(cellType, rawValue);
 
       // Collect applicable decorators for this cell
       const decorators = this.typeRegistry.getDecorators(physRow, c, cellData);
@@ -341,7 +342,7 @@ export class CellTextLayer implements RenderLayer {
         }
       }
 
-      if (renderer.render) {
+      if (renderer.render && cellData.displayValue == null) {
         ctx.save();
         renderer.render(
           ctx,
@@ -395,9 +396,10 @@ export class CellTextLayer implements RenderLayer {
         }
       }
 
-      ctx.fillStyle = cellStyle?.textColor ?? theme.colors.cellText;
+      const format = this.typeRegistry.getTextFormat(physRow, c, cellData);
+      ctx.fillStyle = format?.textColor ?? cellStyle?.textColor ?? theme.colors.cellText;
 
-      const text = renderer.format(rawValue, cellData, physRow, c, col);
+      const text = cellData.displayValue ?? format?.displayValue ?? renderer.format(rawValue, cellData, physRow, c, col);
       if (text === '') continue;
 
       // Per-cell alignment, wrapping, and indent

@@ -1,11 +1,10 @@
 import { defineConfig } from 'vite';
 import { resolve } from 'path';
-import dts from 'vite-plugin-dts';
+import { declarations } from '../../scripts/declarations.ts';
 
 export default defineConfig({
   plugins: [
-    dts({
-      rollupTypes: true,
+    declarations({
       tsconfigPath: resolve(import.meta.dirname, 'tsconfig.json'),
     }),
   ],

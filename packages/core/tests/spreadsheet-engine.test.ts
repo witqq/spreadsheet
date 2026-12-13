@@ -224,6 +224,237 @@ describe('SpreadsheetEngine', () => {
     engine.destroy();
   });
 
+  it.each(['inline', 'select'])(
+    '%s preserves the opening value for callbacks but undoes to the latest physical input',
+    (kind) => {
+      const columns = makeColumns();
+      if (kind === 'select') {
+        columns[0] = { ...columns[0], type: 'select', selectOptions: [{ value: 'draft' }] };
+      }
+      const engine = new SpreadsheetEngine({ columns, data: makeData(), editable: true });
+      engine.mount(container);
+      engine.sortBy([{ col: 1, direction: 'asc' }]);
+      engine.selectCell(0, 0);
+      const changes: unknown[] = [];
+      engine.on('cellChange', (change) => changes.push(change.oldValue));
+      const editor = engine.getInlineEditor()!;
+      const bases: unknown[] = [];
+      editor.setHooks({
+        beforeCommit(input) {
+          bases.push(input.originalValue);
+          return true;
+        },
+      });
+      engine.getScrollContainer()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2' }));
+      const store = engine.getCellStore();
+      store.set(1, 0, { value: 11, type: 'formula', formula: '=5+6' });
+      if (kind === 'select') {
+        container.querySelector<HTMLElement>('[role="option"]')!.click();
+      } else {
+        container.querySelector('textarea')!.value = 'draft';
+        editor.commitAndClose('enter');
+      }
+      expect(bases).toEqual(kind === 'inline' ? ['Bob'] : []);
+      expect(changes).toEqual(['Bob']);
+      expect(store.get(1, 0)?.value).toBe('draft');
+      engine.getCommandManager().undo();
+      expect(store.get(1, 0)).toMatchObject({ value: 11, type: 'formula', formula: '=5+6' });
+      expect(store.get(0, 0)?.value).toBe('Alice');
+      engine.getCommandManager().redo();
+      expect(store.get(1, 0)?.value).toBe('draft');
+      engine.destroy();
+    },
+  );
+
+  function openFirstRowMenu(engine: SpreadsheetEngine, label: string, col = -1): HTMLElement {
+    engine.getEventBus().emit('gridContextMenu', {
+      row: 0, col, region: col < 0 ? 'row-number' : 'cell', shiftKey: false, ctrlKey: false,
+      originalEvent: new MouseEvent('contextmenu', { cancelable: true }),
+    });
+    const items = [...container.querySelectorAll<HTMLElement>('[data-menu-depth] [data-index]')];
+    return items.find(item => item.textContent?.includes(label))!;
+  }
+
+  it.each(['Copy', 'Cut'])('menu %s ignores a replacement selection after filtering', async (label) => {
+    const engine = new SpreadsheetEngine({ columns: makeColumns(), data: makeData(), editable: true });
+    engine.mount(container);
+    let text = 'untouched';
+    vi.stubGlobal('navigator', { clipboard: { writeText: async (value: string) => { text = value; } } });
+    try {
+      engine.selectCell(0, 0);
+      const item = openFirstRowMenu(engine, label, 0);
+      engine.setColumnFilter(0, [{ col: 0, operator: 'contains', value: 'Bob' }]);
+      engine.selectCell(0, 0);
+      item.click();
+      await Promise.resolve();
+      expect([text, engine.getCell(0, 0)?.value, engine.getCommandManager().canUndo()])
+        .toEqual(['untouched', 'Bob', false]);
+    } finally {
+      vi.unstubAllGlobals();
+      engine.destroy();
+    }
+  });
+
+  it.each(['Copy', 'Cut'])('menu %s preserves the selected rows when sorting splits the range', async (label) => {
+    const data = [...makeData(), { name: 'Carol', age: 28 }];
+    const engine = new SpreadsheetEngine({ columns: makeColumns(), data, editable: true });
+    engine.mount(container);
+    let text = '';
+    vi.stubGlobal('navigator', { clipboard: { writeText: async (value: string) => { text = value; } } });
+    try {
+      engine.selectCell(0, 0);
+      engine.getSelectionManager().extendSelection(1, 1);
+      const item = openFirstRowMenu(engine, label, 0);
+      engine.sortBy([{ col: 1, direction: 'asc' }]);
+      item.click();
+      await Promise.resolve();
+      const names = [0, 1, 2].map(row => engine.getCellStore().get(row, 0)?.value);
+      expect({ text, names }).toEqual({
+        text: 'Alice\t30\nBob\t25',
+        names: label === 'Cut' ? [null, null, 'Carol'] : ['Alice', 'Bob', 'Carol'],
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      engine.destroy();
+    }
+  });
+
+  it('classic menu Paste writes a number to the original record after sorting during read', async () => {
+    const engine = new SpreadsheetEngine({
+      columns: [{ key: 'a', title: 'A', width: 120 }],
+      data: [{ a: 2 }, { a: 1 }], editable: true, sortable: true,
+    });
+    engine.mount(container);
+    vi.stubGlobal('navigator', { clipboard: {
+      readText: async () => {
+        engine.sortBy([{ col: 0, direction: 'asc' }]);
+        return '009';
+      },
+    } });
+    try {
+      engine.selectCell(0, 0);
+      openFirstRowMenu(engine, 'Paste', 0).click();
+      await Promise.resolve();
+      expect([0, 1].map(row => engine.getCellStore().get(row, 0)?.value)).toEqual([9, 1]);
+    } finally {
+      vi.unstubAllGlobals();
+      engine.destroy();
+    }
+  });
+
+  it('menu paste into a merged cell still targets its anchor', async () => {
+    const engine = new SpreadsheetEngine({ columns: makeColumns(), data: makeData(), editable: true });
+    engine.mount(container);
+    engine.mergeCells({ startRow: 0, endRow: 0, startCol: 0, endCol: 1 });
+    vi.stubGlobal('navigator', { clipboard: { readText: async () => 'changed' } });
+    try {
+      openFirstRowMenu(engine, 'Paste', 1).click();
+      await Promise.resolve();
+      expect(engine.getCell(0, 0)?.value).toBe('changed');
+    } finally {
+      vi.unstubAllGlobals();
+      engine.destroy();
+    }
+  });
+
+  it('a selection listener cannot redirect a menu paste to another cell', () => {
+    const engine = new SpreadsheetEngine({ columns: makeColumns(), data: makeData(), editable: true });
+    engine.mount(container);
+    engine.on('selectionChange', ({ selection }) => {
+      if (selection.activeCell.row === 0) engine.selectCell(1, 0);
+    });
+    engine.getClipboardManager()!.pasteFromMenu('changed', 0, 0);
+    expect([0, 1].map(row => engine.getCellStore().get(row, 0)?.value)).toEqual(['changed', 'Bob']);
+    engine.destroy();
+  });
+
+  it('cancels a pending menu paste when another record takes the same physical index', async () => {
+    const engine = new SpreadsheetEngine({ columns: makeColumns(), data: makeData(), editable: true });
+    engine.mount(container);
+    engine.getInlineEditor()!.setHooks({ exactText: true });
+    const contents = Promise.resolve('replacement');
+    vi.stubGlobal('navigator', { clipboard: { readText: () => contents } });
+    try {
+      openFirstRowMenu(engine, 'Paste', 0).click();
+      engine.setData(makeData().reverse());
+      await contents;
+      expect(engine.getCell(0, 0)?.value).toBe('Bob');
+      expect(engine.getCommandManager().canUndo()).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      engine.destroy();
+    }
+  });
+
+  it.each([
+    { label: 'Insert Row Above', expected: [undefined, 'Alice', 'Bob'] },
+    { label: 'Insert Row Below', expected: ['Alice', undefined, 'Bob'] },
+    { label: 'Delete Row', expected: ['Bob'] },
+  ])('$label acts on the original record after sorting while the menu is open', ({ label, expected }) => {
+    const engine = new SpreadsheetEngine({ columns: makeColumns(), data: makeData() });
+    engine.mount(container);
+    const item = openFirstRowMenu(engine, label);
+    engine.sortBy([{ col: 1, direction: 'asc' }]);
+    expect(engine.getCell(0, 0)?.value).toBe('Bob');
+    item.click();
+    const names = () => Array.from(
+      { length: engine.getRowCount() }, (_, i) => engine.getCellStore().get(i, 0)?.value,
+    );
+    expect(names()).toEqual(expected);
+    engine.getCommandManager().undo();
+    expect(names()).toEqual(['Alice', 'Bob']);
+    engine.destroy();
+  });
+
+  it.each(['hidden', 'replaced', 'reloaded'])(
+    'does not delete another record when the menu target was %s',
+    (change) => {
+      const engine = new SpreadsheetEngine({ columns: makeColumns(), data: makeData() });
+      engine.mount(container);
+      const item = openFirstRowMenu(engine, 'Delete Row');
+      if (change === 'hidden') {
+        engine.setColumnFilter(0, [{ col: 0, operator: 'contains', value: 'Bob' }]);
+      } else if (change === 'replaced') {
+        engine.replaceRows(0, [{ name: 'Bob' }]);
+      } else {
+        engine.setData(makeData().reverse());
+      }
+      item.click();
+      expect(engine.getCell(0, 0)?.value).toBe('Bob');
+      expect(engine.getRowCount()).toBe(2);
+      expect(engine.getCommandManager().canUndo()).toBe(false);
+      engine.destroy();
+    },
+  );
+
+  it.each(['manager', 'keyboard'])('notifies hosts before grid events and redraws after %s undo and redo', async (path) => {
+    const engine = new SpreadsheetEngine({ columns: makeColumns(), data: makeData() });
+    engine.mount(container);
+    const manager = engine.getCommandManager();
+    const store = engine.getCellStore();
+    manager.execute({
+      description: 'Rename',
+      execute: () => store.setValue(0, 0, 'Eve'),
+      undo: () => store.setValue(0, 0, 'Alice'),
+    });
+
+    const observed: string[] = [];
+    manager.subscribe((_, direction) => observed.push(direction));
+    engine.on('commandUndo', () => observed.push('commandUndo'));
+    engine.on('commandRedo', () => observed.push('commandRedo'));
+    engine.addRenderLayer({ render: () => observed.push(String(engine.getCell(0, 0)?.value)) });
+    for (const direction of ['undo', 'redo'] as const) {
+      if (path === 'manager') manager[direction]();
+      else {
+        const key = direction === 'undo' ? 'z' : 'y';
+        engine.getScrollContainer()!.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true }));
+      }
+      await new Promise(requestAnimationFrame);
+    }
+    expect(observed).toEqual(['undo', 'commandUndo', 'Alice', 'redo', 'commandRedo', 'Eve']);
+    engine.destroy();
+  });
+
   it('getCellStore returns CellStore instance', () => {
     const engine = new SpreadsheetEngine({
       columns: makeColumns(),

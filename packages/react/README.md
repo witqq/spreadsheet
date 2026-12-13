@@ -13,6 +13,7 @@ npm install @witqq/spreadsheet-react
 
 **Peer dependencies:**
 
+- `@witqq/spreadsheet-plugins` ^0.7.0
 - `react` ^17.0.0 || ^18.0.0 || ^19.0.0
 - `react-dom` ^17.0.0 || ^18.0.0 || ^19.0.0
 

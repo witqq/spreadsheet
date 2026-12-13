@@ -24,7 +24,7 @@ import { DirtyTracker } from '../renderer/dirty-tracker';
 import type { DirtyRect } from '../renderer/dirty-tracker';
 import { ScrollManager } from '../renderer/scroll-manager';
 import type { RenderMode } from '../renderer/render-layer';
-import { CellStore } from '../model/cell-store';
+import { CellStore, cellInput } from '../model/cell-store';
 import { RowStore } from '../model/row-store';
 import { EventBus } from '../events/event-bus';
 import { EventTranslator } from '../events/event-translator';
@@ -39,6 +39,8 @@ import type { GridMouseEvent, GridKeyboardEvent } from '../events/event-types';
 import type { SpreadsheetTheme } from '../themes/theme-types';
 import { lightTheme } from '../themes/built-in-themes';
 import { CommandManager } from '../commands/command-manager';
+import { ResizeColumnCommand } from '../commands/resize-column-command';
+import { ResizeRowCommand } from '../commands/resize-row-command';
 import type { Command } from '../commands/command';
 import { CellEditCommand } from '../commands/cell-edit-command';
 import { MergeCellsCommand, UnmergeCellsCommand } from '../commands/merge-commands';
@@ -76,7 +78,7 @@ import { CellEditorRegistry } from '../editing/cell-editor-registry';
 import { DatePickerEditor } from '../editing/date-picker-editor';
 import { DateTimeEditor } from '../editing/date-time-editor';
 import { SelectEditor } from '../editing/select-editor';
-import type { CellEditor, CellEditorContext } from '../editing/cell-editor';
+import type { CellEditor, CellEditorCommit, CellEditorContext } from '../editing/cell-editor';
 import type { SpreadsheetLocale } from '../locale/locale-types';
 import { resolveLocale } from '../locale/resolve-locale';
 import type { ResolvedLocale } from '../locale/resolve-locale';
@@ -281,6 +283,14 @@ export class SpreadsheetEngine {
         this.changeTracker.handleCommandRedo(command);
         this.runValidationAfterCommand(command);
       },
+      onHistoryApplied: (command, direction) => {
+        if (command instanceof ResizeColumnCommand) this.columnResizeManager?.cancelReplacedWidth(command.colIndex);
+        if (command instanceof ResizeRowCommand) this.rowResizeManager?.cancelReplacedHeight(command.rowIndex);
+        // Hosts record the restored input before plugins recalculate its value.
+        const event = direction === 'undo' ? 'commandUndo' : 'commandRedo';
+        this.eventBus.emit(event, { description: command.description });
+        this.syncResizedGrid();
+      },
     });
 
     const visibleColumns = config.columns.filter((c) => !c.hidden);
@@ -422,6 +432,10 @@ export class SpreadsheetEngine {
 
     // Create event translator for DOM-to-spreadsheet event mapping
     this.eventTranslator = new EventTranslator({
+      getHeaderState: col => ({
+        sorted: this.sortEngine.sortColumns.some(item => item.col === col),
+        filtered: !!this.filterEngine.getColumnFilters(col)?.length,
+      }),
       scrollContainer: this.scrollManager.getElement(),
       layoutEngine: this.layoutEngine,
       scrollManager: this.scrollManager,
@@ -475,35 +489,11 @@ export class SpreadsheetEngine {
       theme,
       frozenRows: this.config.frozenRows ?? 0,
       frozenColumns: this.config.frozenColumns ?? 0,
-      onCommit: (row, col, oldValue, newValue) => {
-        // Translate logical → physical row for the undoable command
-        const physRow = this.dataView.getPhysicalRow(row);
-        const command = new CellEditCommand(this.cellStore, physRow, col, oldValue, newValue);
-        this.commandManager.execute(command);
-        this.eventBus.emit('commandExecute', { description: command.description });
-
-        const visibleCols = this.config.columns.filter((c) => !c.hidden);
-        const column = visibleCols[col];
-        if (column) {
-          this.eventBus.emit('cellChange', {
-            row,
-            col,
-            value: newValue,
-            column,
-            oldValue,
-            newValue,
-            source: 'edit',
-          });
-        }
-        if (this.dirtyTracker) {
-          this.dirtyTracker.markCellDirty(row, col);
-        }
-        if (this.renderScheduler) {
-          this.renderScheduler.requestRender();
-        }
-      },
+      onCommit: this.commitEditorValue,
       onClose: (reason: EditorCloseReason) => {
-        this.handleEditorClose(reason);
+        // A teardown still notifies draft observers, but must never focus
+        // the scroll container that is about to be removed.
+        if (this.inlineEditor) this.handleEditorClose(reason);
       },
     });
 
@@ -538,7 +528,17 @@ export class SpreadsheetEngine {
       scrollManager: this.scrollManager,
       theme,
       onApply: (col, operator, value, valueTo) => {
-        this.setColumnFilter(col, [{ col, operator, value, valueTo }]);
+        const previous = this.filterEngine.getColumnFilters(col);
+        const prior = previous.length === 1 && previous[0].operator === operator ? previous[0] : undefined;
+        // A text field must not coerce the unchanged bound of a typed range.
+        const next: FilterCondition = { col, operator };
+        if (operator !== 'isEmpty' && operator !== 'isNotEmpty') {
+          next.value = prior && String(prior.value ?? '') === value ? prior.value : value;
+          if (operator === 'between') {
+            next.valueTo = prior && String(prior.valueTo ?? '') === (valueTo ?? '') ? prior.valueTo : valueTo;
+          }
+        }
+        this.setColumnFilter(col, [next]);
       },
       onClear: (col) => {
         this.removeColumnFilter(col);
@@ -553,8 +553,8 @@ export class SpreadsheetEngine {
       selectionManager: this.selectionManager,
       commandManager: this.commandManager,
       eventBus: this.eventBus,
-      isEditing: () =>
-        (this.inlineEditor?.isEditing ?? false) || (this.activeOverlayEditor?.isOpen ?? false),
+      isEditing: () => this.isEditing,
+      isExactText: () => this.inlineEditor?.exactText ?? false,
       isCellEditable: (row: number, col: number) => this.isCellEditable(row, col),
       onDataChange: () => {
         if (this.dirtyTracker) this.dirtyTracker.markDirty('cell-update');
@@ -608,16 +608,7 @@ export class SpreadsheetEngine {
       eventBus: this.eventBus,
       columns: this.config.columns,
       container,
-      onResize: () => {
-        if (this.scrollManager && this.layoutEngine) {
-          this.scrollManager.updateContentSize(
-            this.layoutEngine.totalWidth,
-            this.layoutEngine.totalHeight,
-          );
-        }
-        if (this.dirtyTracker) this.dirtyTracker.markDirty('full');
-        if (this.renderScheduler) this.renderScheduler.requestRender();
-      },
+      onResize: () => this.syncResizedGrid(),
     });
     this.columnResizeManager.attach(this.scrollManager.getElement());
 
@@ -638,16 +629,7 @@ export class SpreadsheetEngine {
       commandManager: this.commandManager,
       eventBus: this.eventBus,
       container,
-      onResize: () => {
-        if (this.scrollManager && this.layoutEngine) {
-          this.scrollManager.updateContentSize(
-            this.layoutEngine.totalWidth,
-            this.layoutEngine.totalHeight,
-          );
-        }
-        if (this.dirtyTracker) this.dirtyTracker.markDirty('full');
-        if (this.renderScheduler) this.renderScheduler.requestRender();
-      },
+      onResize: () => this.syncResizedGrid(),
     });
     this.rowResizeManager.attach(this.scrollManager.getElement());
 
@@ -664,7 +646,6 @@ export class SpreadsheetEngine {
       dirtyTracker: this.dirtyTracker,
       renderScheduler: this.renderScheduler,
       container,
-      rowCount,
       colCount: visibleCols.length,
       mergeManager: this.mergeManager,
       isCellEditable: (row: number, col: number) => this.isCellEditable(row, col),
@@ -689,11 +670,7 @@ export class SpreadsheetEngine {
         { mode: this.config.stretchColumns },
         (updates) => {
           if (!this.layoutEngine || !this.gridRenderer) return;
-          this.layoutEngine.setColumnWidthsBatch(updates);
-          const geometry = this.gridRenderer.getGeometry();
-          for (const [colIndex, width] of updates) {
-            geometry.setColumnWidth(colIndex, width);
-          }
+          this.applyColumnWidths(updates);
         },
       );
     }
@@ -742,6 +719,7 @@ export class SpreadsheetEngine {
     this.canvasManager.syncSize();
 
     this.applyColumnStretch();
+    this.inlineEditor?.positionTextarea();
 
     if (this.dirtyTracker) {
       this.dirtyTracker.markDirty('full');
@@ -773,7 +751,7 @@ export class SpreadsheetEngine {
 
     // If editor is open, commit and close before processing the click
     if (this.inlineEditor?.isEditing) {
-      this.inlineEditor.commitAndClose('blur');
+      if (!this.inlineEditor.commitAndClose('blur')) { event.originalEvent.preventDefault(); return; }
     }
     // Close overlay editor (date picker, etc.) on grid click
     if (this.activeOverlayEditor?.isOpen) {
@@ -799,10 +777,7 @@ export class SpreadsheetEngine {
     } else if (region === 'header-sort-icon' && col >= 0) {
       this.handleHeaderSort(col, event.shiftKey);
     } else if (region === 'header-filter-icon' && col >= 0) {
-      const existing = this.filterEngine.getColumnFilters(col);
-      const currentOp = existing?.[0]?.operator;
-      const currentVal = existing?.[0]?.value != null ? String(existing[0].value) : undefined;
-      this.filterPanel?.open(col, currentOp, currentVal);
+      this.openFilterPanel(col);
     } else if (region === 'header' && col >= 0) {
       // Plain header click: no sort, no selection (icons handle actions)
     } else if (region === 'corner') {
@@ -850,17 +825,15 @@ export class SpreadsheetEngine {
 
   /** Handle keyboard navigation and selection shortcuts. */
   private handleGridKeyDown = (event: GridKeyboardEvent): void => {
-    // Don't navigate while editing — the textarea handles its own keyboard events
-    if (this.inlineEditor?.isEditing) return;
-    // Don't navigate while overlay editor is open
-    if (this.activeOverlayEditor?.isOpen) return;
+    // The active cell editor handles its own keyboard events.
+    if (this.isEditing) return;
 
     const keyLower = event.key.toLowerCase();
 
     // Undo: Ctrl+Z (without Shift)
     if (event.ctrlKey && keyLower === 'z' && !event.shiftKey) {
       event.originalEvent.preventDefault();
-      this.handleUndo();
+      this.commandManager.undo();
       return;
     }
 
@@ -870,9 +843,11 @@ export class SpreadsheetEngine {
       (event.ctrlKey && keyLower === 'z' && event.shiftKey)
     ) {
       event.originalEvent.preventDefault();
-      this.handleRedo();
+      this.commandManager.redo();
       return;
     }
+
+    if (!this.dataView.visibleRowCount) return;
 
     // F2 opens editor on active cell
     if (event.key === 'F2') {
@@ -912,6 +887,31 @@ export class SpreadsheetEngine {
   /** Handle double-click to open editor. */
   private handleCellDoubleClick = (event: CellEvent): void => {
     this.openCellEditor(event.row, event.col);
+  };
+
+  private commitEditorValue: CellEditorCommit = (row, col, oldValue, newValue) => {
+    // The editor and cellChange retain the opening value for conflict checks.
+    // Undo must restore the actual input displaced by this commit.
+    const physicalRow = this.dataView.getPhysicalRow(row);
+    const previous = cellInput(this.cellStore.get(physicalRow, col));
+    const command = new CellEditCommand(this.cellStore, physicalRow, col, previous, newValue);
+    this.commandManager.execute(command);
+    this.eventBus.emit('commandExecute', { description: command.description });
+
+    const column = this.config.columns.filter((c) => !c.hidden)[col];
+    if (column) {
+      this.eventBus.emit('cellChange', {
+        row,
+        col,
+        value: newValue,
+        column,
+        oldValue,
+        newValue,
+        source: 'edit',
+      });
+    }
+    this.dirtyTracker?.markCellDirty(row, col);
+    this.renderScheduler?.requestRender();
   };
 
   /** Handle editor close: navigate and refocus based on close reason. */
@@ -971,10 +971,12 @@ export class SpreadsheetEngine {
    * CellData.readOnly > ColumnDef.editable > config.editable.
    */
   isCellEditable(row: number, col: number): boolean {
+    if (!Number.isInteger(row) || row < 0 || row >= this.dataView.visibleRowCount) return false;
     const globalEditable = this.config.editable ?? false;
     const visibleCols = this.config.columns.filter((c) => !c.hidden);
     const column = visibleCols[col];
-    const columnEditable = column?.editable ?? globalEditable;
+    if (!column) return false;
+    const columnEditable = column.editable ?? globalEditable;
 
     const physRow = this.dataView.getPhysicalRow(row);
     const cellData = this.cellStore.get(physRow, col);
@@ -994,7 +996,7 @@ export class SpreadsheetEngine {
 
     // Close any active editor first
     if (this.inlineEditor?.isEditing) {
-      this.inlineEditor.commitAndClose('programmatic');
+      if (!this.inlineEditor.commitAndClose('programmatic')) return;
     }
     if (this.activeOverlayEditor?.isOpen) {
       this.activeOverlayEditor.close('programmatic');
@@ -1032,69 +1034,25 @@ export class SpreadsheetEngine {
         frozenColumns: this.config.frozenColumns ?? 0,
       };
 
-      const commitFn = (r: number, c: number, oldValue: CellValue, newValue: CellValue) => {
-        const pRow = this.dataView.getPhysicalRow(r);
-        const command = new CellEditCommand(this.cellStore, pRow, c, oldValue, newValue);
-        this.commandManager.execute(command);
-        this.eventBus.emit('commandExecute', { description: command.description });
-
-        const vc = this.config.columns.filter((col) => !col.hidden);
-        const col2 = vc[c];
-        if (col2) {
-          this.eventBus.emit('cellChange', {
-            row: r,
-            col: c,
-            value: newValue,
-            column: col2,
-            oldValue,
-            newValue,
-            source: 'edit',
-          });
-        }
-        if (this.dirtyTracker) {
-          this.dirtyTracker.markCellDirty(r, c);
-        }
-        if (this.renderScheduler) {
-          this.renderScheduler.requestRender();
-        }
-      };
-
       const closeFn = (reason: EditorCloseReason) => {
         this.activeOverlayEditor = null;
         this.handleEditorClose(reason);
       };
 
       this.activeOverlayEditor = editor;
-      editor.open(context, commitFn, closeFn);
+      editor.open(context, this.commitEditorValue, closeFn);
     } else {
       // Fallback: InlineEditor (textarea)
       this.inlineEditor?.open(row, col);
     }
   }
 
-  /** Undo the last command and trigger re-render. */
-  private handleUndo(): void {
-    const command = this.commandManager.undo();
-    if (command) {
-      this.eventBus.emit('commandUndo', { description: command.description });
-      this.syncScrollDimensions();
-      if (this.dirtyTracker) this.dirtyTracker.markDirty('full');
-      if (this.renderScheduler) this.renderScheduler.requestRender();
-    }
+  private syncResizedGrid(): void {
+    this.syncScrollDimensions();
+    this.requestRender();
   }
 
-  /** Redo the last undone command and trigger re-render. */
-  private handleRedo(): void {
-    const command = this.commandManager.redo();
-    if (command) {
-      this.eventBus.emit('commandRedo', { description: command.description });
-      this.syncScrollDimensions();
-      if (this.dirtyTracker) this.dirtyTracker.markDirty('full');
-      if (this.renderScheduler) this.renderScheduler.requestRender();
-    }
-  }
-
-  /** Sync scroll container dimensions with layout engine (after resize/undo). */
+  /** Keep the overlay and scrolling area on the same layout as the canvas. */
   private syncScrollDimensions(): void {
     if (this.scrollManager && this.layoutEngine) {
       this.scrollManager.updateContentSize(
@@ -1102,6 +1060,7 @@ export class SpreadsheetEngine {
         this.layoutEngine.totalHeight,
       );
     }
+    this.inlineEditor?.positionTextarea();
   }
 
   /**
@@ -1250,10 +1209,9 @@ export class SpreadsheetEngine {
     }
 
     // Destroy inline editor
-    if (this.inlineEditor) {
-      this.inlineEditor.destroy();
-      this.inlineEditor = null;
-    }
+    const inlineEditor = this.inlineEditor;
+    this.inlineEditor = null;
+    inlineEditor?.destroy();
 
     // Destroy cell editor registry (all registered editors)
     this.cellEditorRegistry.destroy();
@@ -1345,6 +1303,7 @@ export class SpreadsheetEngine {
     data: ReadonlyArray<ReadonlyArray<CellData | null | undefined>>,
     startRow = 0,
   ): void {
+    this.contextMenuManager?.invalidateRows(startRow, startRow + data.length);
     this.cellStore.bulkLoadCellData(data, startRow);
     if (this.dirtyTracker) this.dirtyTracker.markDirty('full');
     if (this.autoRowSizeManager) {
@@ -1365,6 +1324,7 @@ export class SpreadsheetEngine {
    * Set the height of a specific row. Updates layout and triggers re-render.
    */
   setRowHeight(row: number, height: number): void {
+    this.rowResizeManager?.cancelReplacedHeight(row);
     this.rowStore.setHeight(row, height);
     if (this.layoutEngine) {
       this.layoutEngine.setRowHeight(row, height);
@@ -1400,6 +1360,7 @@ export class SpreadsheetEngine {
       for (const row of changed) {
         layoutUpdates.set(row, this.rowStore.getHeight(row, this.layoutEngine.rowHeight));
       }
+      this.rowResizeManager?.cancelReplacedHeight(layoutUpdates);
       this.layoutEngine.setRowHeightsBatch(layoutUpdates);
     }
     this.syncScrollDimensions();
@@ -1767,6 +1728,15 @@ export class SpreadsheetEngine {
     return this.layoutEngine;
   }
 
+  /** Project host layout without adding a resize command to local history. */
+  applyColumnWidths(widths: Map<number, number>): void {
+    if (!this.layoutEngine || !this.gridRenderer) return;
+    this.columnResizeManager?.cancelReplacedWidth(widths);
+    this.layoutEngine.setColumnWidthsBatch(widths);
+    for (const [col, width] of widths) this.gridRenderer.getGeometry().setColumnWidth(col, width);
+    this.syncResizedGrid();
+  }
+
   getViewportManager(): ViewportManager | null {
     return this.viewportManager;
   }
@@ -1789,6 +1759,11 @@ export class SpreadsheetEngine {
 
   getInlineEditor(): InlineEditor | null {
     return this.inlineEditor;
+  }
+
+  /** Whether an inline or overlay editor is open on the current grid. */
+  get isEditing(): boolean {
+    return !!(this.inlineEditor?.isEditing || this.activeOverlayEditor?.isOpen);
   }
 
   // Change Tracking API
@@ -1968,25 +1943,37 @@ export class SpreadsheetEngine {
 
   /** Set filter conditions for a column. Replaces any existing conditions. */
   setColumnFilter(col: number, conditions: FilterCondition[]): void {
-    this.filterEngine.setColumnFilter(col, conditions);
-    this.applyFilterAndSortToDataView();
-    this.emitFilterChange();
-    this.dirtyTracker?.markDirty('full');
-    this.renderScheduler?.requestRender();
+    this.updateFilters(() => this.filterEngine.setColumnFilter(col, conditions));
+  }
+
+  /** Apply one complete filter configuration without exposing intermediate states. */
+  setFilterConditions(conditions: FilterCondition[]): void {
+    this.updateFilters(() => this.filterEngine.setConditions(conditions));
   }
 
   /** Remove filter from a specific column. */
   removeColumnFilter(col: number): void {
-    this.filterEngine.removeColumnFilter(col);
-    this.applyFilterAndSortToDataView();
-    this.emitFilterChange();
-    this.dirtyTracker?.markDirty('full');
-    this.renderScheduler?.requestRender();
+    this.updateFilters(() => this.filterEngine.removeColumnFilter(col));
   }
 
   /** Clear all filters. */
   clearFilters(): void {
-    this.filterEngine.clearFilters();
+    this.updateFilters(() => this.filterEngine.clearFilters());
+  }
+
+  private updateFilters(change: () => void): void {
+    const column = this.filterPanel?.currentCol ?? -1;
+    const before = column < 0 ? undefined : this.filterEngine.getColumnFilters(column);
+    change();
+    if (before) {
+      // Only a replacement of the condition being edited invalidates its draft.
+      const after = this.filterEngine.getColumnFilters(column);
+      if (before.length !== after.length || before.some((a,i) => {
+        const b = after[i];
+        return a.operator !== b.operator || a.value !== b.value || a.valueTo !== b.valueTo ||
+          a.values?.length !== b.values?.length || a.values?.some((value,j) => value !== b.values?.[j]);
+      })) this.filterPanel?.close();
+    }
     this.applyFilterAndSortToDataView();
     this.emitFilterChange();
     this.dirtyTracker?.markDirty('full');
@@ -2005,10 +1992,7 @@ export class SpreadsheetEngine {
 
   /** Open the filter panel for a column. */
   openFilterPanel(col: number): void {
-    const existing = this.filterEngine.getColumnFilters(col);
-    const currentOp = existing?.[0]?.operator;
-    const currentVal = existing?.[0]?.value != null ? String(existing[0].value) : undefined;
-    this.filterPanel?.open(col, currentOp, currentVal);
+    this.filterPanel?.open(col, this.filterEngine.getColumnFilters(col));
   }
 
   /** Close the filter panel if open. */
@@ -2171,9 +2155,13 @@ export class SpreadsheetEngine {
     this.contextMenuManager?.unregisterItem(id);
   }
 
-  /** Add a render layer to the pipeline (appended after existing layers). */
-  addRenderLayer(layer: import('../renderer/render-layer').RenderLayer, _target?: string): void {
-    this.gridRenderer?.addLayer(layer);
+  /** Use 'before-cell-text' for backgrounds, even when the plugin bundles a different core. */
+  addRenderLayer(layer: import('../renderer/render-layer').RenderLayer, target?: string): void {
+    const renderer = this.gridRenderer;
+    if (!renderer) return;
+    const text = target === 'before-cell-text' ? renderer.getLayer(CellTextLayer) : undefined;
+    if (text) renderer.insertLayerBefore(layer, text);
+    else renderer.addLayer(layer);
   }
 
   /** Insert a render layer before an existing layer in the pipeline. */
@@ -2185,8 +2173,8 @@ export class SpreadsheetEngine {
   }
 
   /** Get a render layer by constructor type from the pipeline. */
-  getRenderLayer<T extends import('../renderer/render-layer').RenderLayer>(
-    layerClass: new (...args: unknown[]) => T,
+  getRenderLayer<T extends import('../renderer/render-layer').RenderLayer, Args extends unknown[] = []>(
+    layerClass: new (...args: Args) => T,
   ): T | undefined {
     return this.gridRenderer?.getLayer(layerClass);
   }
@@ -2450,6 +2438,7 @@ export class SpreadsheetEngine {
     columnKeys?: ReadonlyArray<string>,
   ): void {
     if (data.length === 0) return;
+    this.contextMenuManager?.invalidateRows(startRow, startRow + data.length);
     const keys = columnKeys ?? this.config.columns.map((col) => col.key);
     const colCount = this.config.columns.length;
     for (let r = startRow; r < startRow + data.length; r++) {
@@ -2473,7 +2462,11 @@ export class SpreadsheetEngine {
 
   /** Update row count across all subsystems. */
   setRowCount(count: number): void {
+    // Row commands and full data replacements may reuse physical indices, even at equal size.
+    this.autofillManager?.cancelDrag();
+    this.contextMenuManager?.invalidateRows();
     this.dataView.setTotalRowCount(count);
+    this.ariaManager?.setRowCount(count);
     this.sortEngine.setTotalRowCount(count);
     this.filterEngine.setTotalRowCount(count);
     this.selectionManager?.setRowCount(count);
@@ -2488,7 +2481,12 @@ export class SpreadsheetEngine {
         this.layoutEngine.totalHeight,
       );
     }
-    // Recompute sort/filter mapping if active
+    this.refreshDataView();
+  }
+
+  /** Re-evaluate the current row mapping after a bulk value change, without
+   * emitting user filter or sort gestures. */
+  refreshDataView(): void {
     if (this.sortEngine.sortColumns.length > 0 || this.filterEngine.getFilteredColumns().size > 0) {
       this.applyFilterAndSortToDataView();
     }

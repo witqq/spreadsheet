@@ -108,6 +108,11 @@ describe('parseTSV', () => {
 });
 
 describe('parseHTML', () => {
+  it('retains explicit HTML line breaks and surrounding spaces in exact mode', () => {
+    expect(parseHTML('<table><tr><td> first<br>last </td></tr></table>', true))
+      .toEqual([[' first\nlast ']]);
+  });
+
   it('parses simple HTML table', () => {
     const html = '<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>';
     expect(parseHTML(html)).toEqual([['a', 'b'], ['c', 'd']]);
@@ -165,6 +170,15 @@ describe('parseHTML', () => {
 });
 
 describe('TSV round-trip', () => {
+  it('distinguishes row separators from line breaks in quoted exact fields', () => {
+    expect(parseTSV('  \tTRUE\t\r\n"x\r\ny"\t0\t"unclosed\r\n', true)).toEqual([
+      ['  ', 'TRUE', ''],
+      ['x\r\ny', '0', '"unclosed'],
+    ]);
+    const cells = [['"001"'], [''], ['=IF(A1,"ok","")'], ['']];
+    expect(parseTSV(serializeToTSV(cells, true), true)).toEqual(cells);
+  });
+
   it('preserves data through serialize → parse cycle', () => {
     const original = [
       ['Alice', 30, true],

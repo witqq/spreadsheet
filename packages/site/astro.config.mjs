@@ -98,6 +98,7 @@ export default defineConfig({
           label: 'Frameworks',
           items: [
             { label: 'React', slug: 'frameworks/react' },
+            { label: 'SwiftUI', slug: 'frameworks/swiftui' },
             { label: 'Vue 3', slug: 'frameworks/vue' },
             { label: 'Angular', slug: 'frameworks/angular' },
             { label: 'Vanilla JS / Widget', slug: 'frameworks/widget' },

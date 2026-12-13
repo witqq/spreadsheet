@@ -246,13 +246,14 @@ describe('LinkDecorator', () => {
     ctx = makeCtx();
   });
 
-  it('has correct id and position', () => {
+  it('reserves the right edge for the link beside right-aligned numbers', () => {
     expect(dec.id).toBe('link');
-    expect(dec.position).toBe('overlay');
+    expect(dec.position).toBe('right');
+    expect(dec.getWidth()).toBe(16);
   });
 
   it('renders link icon when metadata.link exists', () => {
-    dec.render(ctx, makeCellData({ link: { url: 'https://example.com' } }), 0, 0, 100, 28, theme);
+    dec.render(ctx, makeCellData({ link: { url: 'https://example.com' } }), 84, 0, dec.getWidth(), 28, theme);
     expect(ctx.stroke).toHaveBeenCalled();
   });
 
@@ -261,11 +262,12 @@ describe('LinkDecorator', () => {
     expect(ctx.stroke).not.toHaveBeenCalled();
   });
 
-  it('provides hit zone when link exists', () => {
-    const zones = dec.getHitZones!(100, 28, makeCellData({ link: { url: 'https://example.com' } }));
-    expect(zones).toHaveLength(1);
-    expect(zones[0].id).toBe(LINK_HIT_ZONE);
-    expect(zones[0].cursor).toBe('pointer');
+  it('keeps the original upper-right hit zone within the reserved area', () => {
+    const data = makeCellData({ link: { url: 'https://example.com' } });
+    expect(dec.getHitZones(dec.getWidth(), 28, data)).toEqual([{
+      id: LINK_HIT_ZONE, cursor: 'pointer', padding: 3,
+      x: 0, y: 0, width: 16, height: 16,
+    }]);
   });
 
   it('returns empty hit zones when no link', () => {

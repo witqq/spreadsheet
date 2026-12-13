@@ -2,7 +2,7 @@
 // Copyright (c) 2025 witqq contributors
 
 import type { CellRange, CellValue } from '../types/interfaces';
-import type { CellStore } from '../model/cell-store';
+import { cellInput, type CellStore } from '../model/cell-store';
 import type { SelectionManager } from '../selection/selection-manager';
 import type { LayoutEngine } from '../renderer/layout-engine';
 import type { ScrollManager } from '../renderer/scroll-manager';
@@ -28,7 +28,8 @@ export interface AutofillManagerConfig {
   dirtyTracker: DirtyTracker;
   renderScheduler: RenderScheduler;
   container: HTMLElement;
-  rowCount: number;
+  /** @deprecated The selection manager supplies the current visible row count. */
+  rowCount?: number;
   colCount: number;
   mergeManager?: MergeManager;
   /** Returns true when the cell at (visual row, col) is editable. */
@@ -56,7 +57,6 @@ export class AutofillManager {
   private readonly eventBus: EventBus;
   private readonly dirtyTracker: DirtyTracker;
   private readonly renderScheduler: RenderScheduler;
-  private readonly rowCount: number;
   private readonly colCount: number;
   private readonly mergeManager?: MergeManager;
   private readonly isCellEditable?: (row: number, col: number) => boolean;
@@ -64,7 +64,7 @@ export class AutofillManager {
   private scrollContainer: HTMLElement | null = null;
 
   // Drag state
-  private dragging = false;
+  private drag: { source: CellRange; sameRows: (first: number, last: number) => boolean } | null = null;
   private fillRange: CellRange | null = null;
   private fillDirection: FillDirection | null = null;
 
@@ -78,7 +78,6 @@ export class AutofillManager {
     this.eventBus = config.eventBus;
     this.dirtyTracker = config.dirtyTracker;
     this.renderScheduler = config.renderScheduler;
-    this.rowCount = config.rowCount;
     this.colCount = config.colCount;
     this.mergeManager = config.mergeManager;
     this.isCellEditable = config.isCellEditable;
@@ -99,8 +98,16 @@ export class AutofillManager {
     this.cleanupDrag();
   }
 
+  /** Discard a pending fill when its source or target rows are replaced. */
+  cancelDrag(): void {
+    if (!this.drag) return;
+    this.cleanupDrag();
+    this.dirtyTracker.markDirty('full');
+    this.renderScheduler.requestRender();
+  }
+
   get isDragging(): boolean {
-    return this.dragging;
+    return this.drag !== null;
   }
 
   /** The current fill preview range (used by FillHandleLayer for rendering). */
@@ -118,11 +125,11 @@ export class AutofillManager {
    */
   getHandlePosition(): { x: number; y: number } | null {
     const sel = this.selectionManager.getSelection();
-    if (sel.ranges.length === 0) return null;
+    if (!this.selectionManager.rowCount || sel.ranges.length === 0) return null;
 
     const range = sel.ranges[sel.ranges.length - 1];
     const endCol = Math.min(range.endCol, this.colCount - 1);
-    const endRow = Math.min(range.endRow, this.rowCount - 1);
+    const endRow = Math.min(range.endRow, this.selectionManager.rowCount - 1);
 
     const scrollX = this.scrollManager.scrollX;
     const scrollY = this.scrollManager.scrollY;
@@ -153,12 +160,13 @@ export class AutofillManager {
     e.stopImmediatePropagation();
     e.preventDefault();
 
-    this.dragging = true;
+    const source = this.getSourceRange();
+    this.drag = { source, sameRows: this.dataView.captureRowOrder() };
     this.fillRange = null;
     this.fillDirection = null;
 
     this.eventBus.emit('autofillStart', {
-      sourceRange: this.getSourceRange(),
+      sourceRange: { ...source },
     });
 
     document.addEventListener('mousemove', this.handleDragMove);
@@ -166,7 +174,7 @@ export class AutofillManager {
   };
 
   private handleMouseHover = (e: MouseEvent): void => {
-    if (this.dragging || !this.scrollContainer) return;
+    if (this.drag || !this.scrollContainer) return;
     const onHandle = this.isOnHandle(e.offsetX, e.offsetY);
     if (onHandle) {
       this.scrollContainer.style.cursor = 'crosshair';
@@ -175,9 +183,20 @@ export class AutofillManager {
     }
   };
 
-  private handleDragMove = (e: MouseEvent): void => {
-    if (!this.dragging || !this.scrollContainer) return;
+  private validSource(): boolean {
+    if (!this.drag) return false;
+    const { source, sameRows } = this.drag;
+    const current = this.getSourceRange();
+    const target = this.fillRange ?? source;
+    return source.startRow === current.startRow && source.endRow === current.endRow &&
+      source.startCol === current.startCol && source.endCol === current.endCol &&
+      sameRows(Math.min(source.startRow, target.startRow), Math.max(source.endRow, target.endRow));
+  }
 
+  private handleDragMove = (e: MouseEvent): void => {
+    if (!this.drag || !this.scrollContainer) return;
+
+    if (!this.validSource()) return this.cancelDrag();
     const rect = this.scrollContainer.getBoundingClientRect();
     const offsetX = e.clientX - rect.left;
     const offsetY = e.clientY - rect.top;
@@ -204,9 +223,10 @@ export class AutofillManager {
   };
 
   private handleDragEnd = (): void => {
-    if (!this.dragging) return;
+    if (!this.drag) return;
+    if (!this.validSource()) return this.cancelDrag();
 
-    const sourceRange = this.getSourceRange();
+    const sourceRange = this.drag.source;
     const fillRange = this.fillRange;
     const fillDirection = this.fillDirection;
 
@@ -287,7 +307,7 @@ export class AutofillManager {
           range: {
             startRow: source.endRow + 1,
             startCol: source.startCol,
-            endRow: Math.min(targetRow, this.rowCount - 1),
+            endRow: Math.min(targetRow, this.selectionManager.rowCount - 1),
             endCol: source.endCol,
           },
           direction: 'down',
@@ -360,7 +380,7 @@ export class AutofillManager {
           // Skip hidden cells in merged regions in target area
           if (this.mergeManager?.isHiddenCell(physR, c)) continue;
           if (this.isCellEditable && !this.isCellEditable(r, c)) continue;
-          const oldValue = this.cellStore.get(physR, c)?.value ?? null;
+          const oldValue = cellInput(this.cellStore.get(physR, c));
           edits.push({ row: physR, col: c, oldValue, newValue: extended[i] });
         }
       }
@@ -386,7 +406,7 @@ export class AutofillManager {
           // Skip hidden cells in merged regions in target area
           if (this.mergeManager?.isHiddenCell(physR, c)) continue;
           if (this.isCellEditable && !this.isCellEditable(r, c)) continue;
-          const oldValue = this.cellStore.get(physR, c)?.value ?? null;
+          const oldValue = cellInput(this.cellStore.get(physR, c));
           edits.push({ row: physR, col: c, oldValue, newValue: extended[i] });
         }
       }
@@ -409,13 +429,20 @@ export class AutofillManager {
     }
   }
 
+  private fillValue(row: number, col: number): CellValue {
+    const data = this.cellStore.get(row, col);
+    // Keep numeric and date sequences. Repeating text needs its input so a
+    // leading '=' in a literal or formula result cannot become a new formula.
+    return typeof data?.value === 'string' ? cellInput(data) : data?.value ?? null;
+  }
+
   private getColumnValues(range: CellRange, col: number): CellValue[] {
     const values: CellValue[] = [];
     for (let r = range.startRow; r <= range.endRow; r++) {
       const physR = this.dataView.getPhysicalRow(r);
       // Skip hidden cells in merged regions — only read anchor values
       if (this.mergeManager?.isHiddenCell(physR, col)) continue;
-      values.push(this.cellStore.get(physR, col)?.value ?? null);
+      values.push(this.fillValue(physR, col));
     }
     return values;
   }
@@ -426,13 +453,13 @@ export class AutofillManager {
     for (let c = range.startCol; c <= range.endCol; c++) {
       // Skip hidden cells in merged regions — only read anchor values
       if (this.mergeManager?.isHiddenCell(physRow, c)) continue;
-      values.push(this.cellStore.get(physRow, c)?.value ?? null);
+      values.push(this.fillValue(physRow, c));
     }
     return values;
   }
 
   private cleanupDrag(): void {
-    this.dragging = false;
+    this.drag = null;
     this.fillRange = null;
     this.fillDirection = null;
     document.removeEventListener('mousemove', this.handleDragMove);

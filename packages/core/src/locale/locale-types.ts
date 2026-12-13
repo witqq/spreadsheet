@@ -21,6 +21,10 @@ export interface SpreadsheetLocale {
     insertRowAbove?: string;
     insertRowBelow?: string;
     deleteRow?: string;
+    insertColumnBefore?: string;
+    filterColumn?: string;
+    insertColumnAfter?: string;
+    deleteColumn?: string;
   };
 
   // ─── Date picker ───
@@ -71,6 +75,9 @@ export interface SpreadsheetLocale {
     greaterOrEqual?: string;
     lessOrEqual?: string;
     between?: string;
+    currentFilter?: string;
+    oneOf?: string;
+    noneOf?: string;
     isEmpty?: string;
     isNotEmpty?: string;
     valuePlaceholder?: string;

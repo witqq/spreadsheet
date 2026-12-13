@@ -12,12 +12,14 @@ export type CellValue = string | number | boolean | Date | null;
 
 /** Data stored in a single cell. */
 export interface CellData {
-  /** The raw cell value. */
+  /** Current value, including the computed result for a formula. */
   readonly value: CellValue;
   /** Formatted display string (overrides default rendering). */
   readonly displayValue?: string;
   /** Formula expression (e.g. `"=SUM(A1:A10)"`). */
   readonly formula?: string;
+  /** Escaped input for text that would otherwise be interpreted as a formula. */
+  readonly literalSource?: string;
   /** Reference to a shared style in the StylePool. */
   readonly style?: CellStyleRef;
   /** Cell type controlling rendering and editing behavior. */
@@ -184,6 +186,8 @@ export interface ColumnDef {
   readonly frozen?: boolean;
   /** Enable sorting by clicking this column header. */
   readonly sortable?: boolean;
+  /** Show only active sort/filter controls in headers narrower than 96 CSS pixels. */
+  readonly compactHeader?: boolean;
   /** Enable filtering on this column. */
   readonly filterable?: boolean;
   /** Allow inline editing of cells in this column. */

@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createMockResizeObserver } from '../../../tests/helpers/mock-resize-observer';
-import { SpreadsheetEngine } from '@witqq/spreadsheet';
+import { BatchCellEditCommand, cellInput, SpreadsheetEngine } from '@witqq/spreadsheet';
+import { ExcelPlugin } from '../excel/src/excel-plugin';
+import * as XLSX from '../excel/vendor/xlsx.mjs';
 import type { ColumnDef } from '@witqq/spreadsheet';
 import { FormulaPlugin, FORMULA_PLUGIN_NAME } from '../formula/src/formula-plugin';
 import { FormulaComputeEngine } from '../formula/src/formula-compute-engine';
@@ -23,6 +25,7 @@ function createMockCtx(): CanvasRenderingContext2D {
     fillRect: vi.fn(),
     fillText: vi.fn(),
     beginPath: vi.fn(),
+    arc: vi.fn(),
     moveTo: vi.fn(),
     lineTo: vi.fn(),
     closePath: vi.fn(),
@@ -329,6 +332,49 @@ describe('FormulaPlugin Worker Mode', () => {
     expect(cell?.formula).toBe('=SUM(A1:A2)');
     expect(cell?.type).toBe('formula');
 
+    engine.destroy();
+  });
+
+  it.each(['sync','worker','cached'])('projects imported rows using %s formula results', async mode => {
+    const engine = createEngine();
+    try {
+      if (mode!=='cached') engine.installPlugin(new FormulaPlugin(mode==='worker'
+        ? {worker:new MockFormulaWorker() as unknown as Worker} : {syncOnly:true}));
+      const excel = new ExcelPlugin();
+      engine.installPlugin(excel);
+      engine.setColumnFilter(1,[{col:1,operator:'greaterThan',value:5}]);
+      engine.sortBy([{col:1,direction:'asc'}]);
+      const book = XLSX.utils.book_new();
+      const sheet = XLSX.utils.aoa_to_sheet([['A','B'],[9,2],[3,6],[1,30]]);
+      sheet.B2.f = 'A2*2';
+      sheet.B4.f = 'A4*2';
+      XLSX.utils.book_append_sheet(book,sheet,'Data');
+      await excel.importExcel(XLSX.write(book,{type:'array',bookType:'xlsx'}));
+      const expected = mode==='cached' ? [[3,6],[1,30]] : [[3,6],[9,18]];
+      expect(engine.getDataView().visibleRowCount).toBe(2);
+      expect([0,1].map(r=>[0,1].map(c=>engine.getCell(r,c)?.value))).toEqual(expected);
+      expect(engine.getSortColumns()).toEqual([{col:1,direction:'asc'}]);
+    } finally {engine.destroy();}
+  });
+
+  it('preserves new input while a bulk formula result is in flight', async () => {
+    const engine = createEngine();
+    const worker = new MockFormulaWorker();
+    engine.installPlugin(new FormulaPlugin({worker: worker as unknown as Worker}));
+    const excel = new ExcelPlugin();
+    engine.installPlugin(excel);
+    const store = engine.getCellStore();
+    engine.getCommandManager().execute(new BatchCellEditCommand(store,
+      ['=1+1', '=A1*2', '=4+5'].map((newValue,col)=>({row:0,col,oldValue:null,newValue}))));
+    simulateCellEdit(engine, 0, 0, '9');
+    await flushMicrotasks();
+    expect(cellInput(store.get(0,0))).toBe('9');
+    expect(store.get(0,0)?.formula).toBeUndefined();
+    expect([0,1,2].map(col=>store.get(0,col)?.value)).toEqual(['9',18,9]);
+    const sheet = XLSX.read(await excel.exportExcel({includeHeaders:false}),{type:'array'}).Sheets.Sheet1;
+    expect(sheet.A1.v).toBe('9');
+    expect(sheet.A1.f).toBeUndefined();
+    expect(sheet.B1.v).toBe(18);
     engine.destroy();
   });
 

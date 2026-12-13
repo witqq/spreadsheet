@@ -15,6 +15,33 @@ npm install @witqq/spreadsheet @witqq/spreadsheet-react
 
 ## Spreadsheet Component
 
+For a document saved by your application, install `@witqq/spreadsheet-plugins` and import the hosted component from its own entry. The component owns the grid and its plugins. Send commands through your application's writer and pass the confirmed snapshot back as a prop.
+
+```tsx
+import { HostedSpreadsheet } from '@witqq/spreadsheet-react/hosted';
+import type { HostedSpreadsheetProps } from '@witqq/spreadsheet-react/hosted';
+
+export function DocumentTable(props: HostedSpreadsheetProps) {
+  return <HostedSpreadsheet {...props} style={{ height: 360 }} />;
+}
+```
+
+Give each document a separate React key. Keep `snapshot` immutable and current. A presence update preserves a pending edit. After the writer accepts it, rendering the same snapshot object again reapplies its sources. For example, if the writer accepts `9` but the next confirmed snapshot contains `2` and `=A1*3`, the grid shows `2` and `6`.
+
+`onPending(command, id)` runs synchronously when the grid creates each command. A dependent `setView` waits for the preceding view change to settle before it gets an ID. Resolve `onCommand(command, id)` after the durable writer accepts it. Pass the full `onSelectionChange` result, including any `ranges`, to peers through `presence` with the participant's ID, name and color.
+
+The ref exposes the [hosted controller](/plugins/overview/#application-owned-documents), including `editCell(address, value, originalValue)` and Excel import/export. To save before unmounting, check that `commitEditing()` succeeds and await `flush()`. If a command remains pending, `flush()` rejects. Use `retryCommand(id)` or `discardCommand(id)` to resolve failures. A retry returns `false` without writing if the requested undo or redo is no longer available.
+
+During progressive loading, retry cell batches after `onReady`. Duplicate requests and stale view commands can return `false` as described in [Recover from a failed write](/plugins/overview/#recover-from-a-failed-write).
+
+Use the draft lifecycle callbacks to retain unfinished text by row and column ID. Returning false from `beforeCommit` keeps the active editor open when its original value conflicts with the latest document. A change to edit rights or document shape can detach the draft. The host can keep the detached text for recovery. `onReady(engine)` supplies the current underlying engine again after a structural rebuild.
+
+For touch input, the hosted component accepts a live `editOnTap` prop. A single tap selects a cell when this is false and opens its editor when true. Updating the prop preserves the mounted controller.
+
+Use `onProjectionError` to display an error when the mounted grid rejects an update. The grid retains the last accepted snapshot, command handlers and active input. The callback receives the first error in a series of rejected updates. Supply corrected props to resume normal updates and enable the next error notification. Without a callback the browser reports the error.
+
+### Local row data
+
 ```tsx
 import { Spreadsheet } from '@witqq/spreadsheet-react';
 

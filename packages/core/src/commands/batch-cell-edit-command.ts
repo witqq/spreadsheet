@@ -2,7 +2,7 @@
 // Copyright (c) 2025 witqq contributors
 
 import type { CellStore } from '../model/cell-store';
-import type { CellValue } from '../types/interfaces';
+import type { CellData, CellValue } from '../types/interfaces';
 import type { Command } from './command';
 
 export interface CellEdit {
@@ -17,7 +17,11 @@ export interface CellEdit {
  * Used by clipboard paste, autofill, and other bulk operations.
  */
 export class BatchCellEditCommand implements Command {
+  /** Shared with plugins even when the widget bundles its own copy of the core. */
+  static readonly kind = 'batch-cell-edit';
+  readonly kind = BatchCellEditCommand.kind;
   readonly description: string;
+  private readonly formulas = new Map<number, Pick<CellData,'value'|'formula'|'type'>>();
 
   constructor(
     private readonly cellStore: CellStore,
@@ -36,8 +40,16 @@ export class BatchCellEditCommand implements Command {
   }
 
   execute(): void {
-    for (const edit of this.edits) {
-      this.cellStore.setValue(edit.row, edit.col, edit.newValue);
+    this.formulas.clear();
+    for (const [index, edit] of this.edits.entries()) {
+      // The editable string alone cannot restore the cached result in a
+      // workbook without a calculator. Capture each write in execution order.
+      const current = this.cellStore.get(edit.row,edit.col);
+      if (current?.formula !== undefined && current.formula === edit.oldValue) {
+        const {value,formula,type} = current;
+        this.formulas.set(index,{value,formula,type});
+      }
+      this.cellStore.setInput(edit.row, edit.col, edit.newValue);
     }
   }
 
@@ -45,7 +57,12 @@ export class BatchCellEditCommand implements Command {
     // Undo in reverse order to correctly handle overlapping edits
     for (let i = this.edits.length - 1; i >= 0; i--) {
       const edit = this.edits[i];
-      this.cellStore.setValue(edit.row, edit.col, edit.oldValue);
+      const formula = this.formulas.get(i);
+      if (formula) {
+        this.cellStore.set(edit.row,edit.col,{
+          ...this.cellStore.get(edit.row,edit.col),...formula,literalSource:undefined,
+        });
+      } else this.cellStore.setInput(edit.row, edit.col, edit.oldValue);
     }
   }
 }

@@ -1,19 +1,19 @@
 import { defineConfig } from 'vite';
-import dts from 'vite-plugin-dts';
+import { declarations } from '../../scripts/declarations.ts';
 
 export default defineConfig({
   plugins: [
-    dts({ rollupTypes: true }),
+    declarations(),
   ],
   build: {
     lib: {
-      entry: 'src/index.ts',
+      entry: { index: 'src/index.ts', hosted: 'src/hosted.tsx' },
       name: 'SpreadsheetReact',
       formats: ['es', 'cjs'],
-      fileName: 'index',
+      fileName: (format, name) => name + (format === 'es' ? '.js' : '.cjs'),
     },
     rollupOptions: {
-      external: ['react', 'react-dom', 'react/jsx-runtime', '@witqq/spreadsheet'],
+      external: ['react', 'react-dom', 'react/jsx-runtime', '@witqq/spreadsheet', '@witqq/spreadsheet-plugins'],
     },
     sourcemap: true,
     minify: false,

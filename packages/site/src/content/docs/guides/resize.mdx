@@ -9,6 +9,10 @@ import { Code } from '@astrojs/starlight/components';
 
 Spreadsheet supports resizing columns and rows by dragging borders. Drag the right border of a column header to resize the column, or drag the bottom border of a row number cell to resize the row. Both operations are undoable via `ResizeColumnCommand` and `ResizeRowCommand`.
 
+When you resize a row or column during text entry, the inline editor follows the cell. The draft and text selection stay in the same field. Press Enter to commit to the original cell.
+
+In a [hosted document](/plugins/overview/#application-owned-documents), the application receives column widths in `setView`. Row heights stay local. If a confirmed width or a rollback replaces the width under your pointer, releasing the divider cannot restore the old size. Start another drag to change it again. A width change in another column leaves your drag active.
+
 <ResizeDemo client:visible />
 
 <details>
@@ -23,8 +27,9 @@ Column resize respects `ColumnDef.minWidth` and `ColumnDef.maxWidth` constraints
 Enable resize per-column through `ColumnDef.resizable`:
 
 ```tsx
-import { Spreadsheet } from '@witqq/spreadsheet-react';
+import { Spreadsheet, type ColumnDef } from '@witqq/spreadsheet-react';
 
+const data = [{ id: '1', name: 'Ana', email: 'ana@example.com' }];
 const columns: ColumnDef[] = [
   { key: 'id', title: 'ID', width: 60, resizable: false },
   { key: 'name', title: 'Name', width: 200, minWidth: 100, maxWidth: 400, resizable: true },
@@ -43,30 +48,21 @@ function App() {
 
 ## Resize Events
 
-Listen to resize lifecycle events via the engine's EventBus:
+For a standalone React grid, listen to completed drag gestures with the resize callbacks. These callbacks report the gesture itself. To save undo and redo in a hosted document, handle `setView` in the application writer.
 
 ```tsx
-import { useRef, useEffect } from 'react';
 import { Spreadsheet } from '@witqq/spreadsheet-react';
-import type { SpreadsheetRef } from '@witqq/spreadsheet-react';
+import type { SpreadsheetProps } from '@witqq/spreadsheet-react';
 
-function App() {
-  const ref = useRef<SpreadsheetRef>(null);
-
-  useEffect(() => {
-    const engine = ref.current?.getInstance();
-    if (!engine) return;
-
-    engine.on('columnResizeEnd', (event) => {
-      // Persist new width to backend
-      saveColumnWidth(event.colIndex, event.newWidth);
-    });
-    engine.on('rowResizeEnd', (event) => {
-      saveRowHeight(event.rowIndex, event.newHeight);
-    });
-  }, []);
-
-  return <Spreadsheet ref={ref} columns={columns} data={data} />;
+function App({ columns, data }: SpreadsheetProps) {
+  return (
+    <Spreadsheet
+      columns={columns}
+      data={data}
+      onColumnResizeEnd={({ colIndex, newWidth }) => console.log(colIndex, newWidth)}
+      onRowResizeEnd={({ rowIndex, newHeight }) => console.log(rowIndex, newHeight)}
+    />
+  );
 }
 ```
 

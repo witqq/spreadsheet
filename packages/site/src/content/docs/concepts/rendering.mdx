@@ -23,7 +23,7 @@ The rendering system uses a composable layer architecture. Each layer is respons
 | 8 | SelectionOverlayLayer | Draws selection highlight and active cell border |
 
 Plugin layers (added via plugins, not part of core):
-- **ConditionalFormatLayer** — applies conditional formatting (gradients, data bars, icons)
+- **ConditionalFormatLayer** — paints fills, gradients and data bars below cell content. The plugin supplies text colors and icons to the native text renderer.
 - **RemoteCursorLayer** — renders remote user cursors in collaboration mode
 
 Each layer implements the `RenderLayer` interface:
@@ -115,14 +115,15 @@ const width = textMeasureCache.measureText(ctx, 'Hello World', '14px Inter');
 You can add custom layers to the pipeline or reorder existing ones:
 
 ```ts
-engine.addRenderLayer(myCustomLayer);
-engine.insertRenderLayerBefore(myCustomLayer, selectionLayer);
-engine.removeRenderLayer(emptyStateLayer);
+engine.addRenderLayer(backgroundLayer, 'before-cell-text');
+engine.addRenderLayer(markerLayer);
+engine.removeRenderLayer(markerLayer);
 ```
 
 | Method | Description |
 |---|---|
-| `addRenderLayer(layer)` | Append layer at end of pipeline |
+| `addRenderLayer(layer)` | Draw above cell content and before grid lines, or before the selection overlay if grid lines are off |
+| `addRenderLayer(layer, 'before-cell-text')` | Draw below text and decorators, including in the standalone widget |
 | `insertRenderLayerBefore(layer, beforeLayer)` | Insert before an existing layer |
 | `removeRenderLayer(layer)` | Remove a layer |
 

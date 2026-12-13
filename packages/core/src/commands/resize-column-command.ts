@@ -16,15 +16,20 @@ export class ResizeColumnCommand implements Command {
   constructor(
     private readonly layoutEngine: LayoutEngine,
     private readonly gridGeometry: GridGeometry,
-    private readonly colIndex: number,
-    private readonly oldWidth: number,
-    private readonly newWidth: number,
+    readonly colIndex: number,
+    readonly oldWidth: number,
+    readonly newWidth: number,
   ) {
     this.description = `Resize column ${colIndex}: ${oldWidth}→${newWidth}`;
   }
 
   execute(): void {
     this.applyWidth(this.newWidth);
+  }
+
+  /** Rebase an optimistic drag after a preceding width change was refused. */
+  withPreviousWidth(width: number): ResizeColumnCommand {
+    return new ResizeColumnCommand(this.layoutEngine, this.gridGeometry, this.colIndex, width, this.newWidth);
   }
 
   undo(): void {

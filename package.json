@@ -5,11 +5,11 @@
   "packageManager": "npm@12.0.2",
   "workspaces": [
     "packages/core",
+    "packages/plugins",
     "packages/react",
     "packages/vue",
     "packages/angular",
     "packages/widget",
-    "packages/plugins",
     "packages/server",
     "packages/demo",
     "packages/site"
@@ -19,6 +19,7 @@
     "dev:stop": "docker compose down",
     "dev:logs": "docker compose logs -f witqq spreadsheet",
     "build": "npm run build --workspaces --if-present",
+    "build:apple": "node scripts/build-apple.mjs",
     "docs:npm": "tsx scripts/generate-npm-docs.ts",
     "test": "vitest run",
     "benchmark": "vitest run packages/core/tests/benchmark-suite.test.ts",
@@ -29,7 +30,7 @@
     "format": "prettier --write \"packages/*/src/**/*.{ts,tsx}\"",
     "docs": "typedoc",
     "check:workflows": "node scripts/check-workflows.mjs",
-    "pack:check": "node scripts/check-release-packages.mjs",
+    "pack:check": "node scripts/build-apple.mjs --check && node scripts/check-release-packages.mjs",
     "verify": "npm run docs:npm && npm run build && npm run typecheck && npm test && npm run lint && npm audit --audit-level=low && npm run check:workflows && npm run pack:check",
     "deploy": "infra-tools auto --server witqq --config .deploy-config.json"
   },
@@ -41,6 +42,7 @@
     "@types/node": "^26.4.1",
     "@vue/compiler-dom": "^3.5.42",
     "@vue/server-renderer": "^3.5.42",
+    "esbuild": "0.28.2",
     "eslint": "^10.10.0",
     "jsdom": "^30.0.1",
     "prettier": "^3.9.6",
@@ -54,6 +56,14 @@
   },
   "engines": {
     "node": ">=24.20.0"
+  },
+  "overrides": {
+    "svgo@4.1.0": { "css-what": "8.1.0" },
+    "typedoc": { "minimatch": "6.2.3" },
+    "js-beautify@2.0.3": {
+      "glob": "14.0.7",
+      "editorconfig": { "minimatch": "11.0.10" }
+    }
   },
   "allowScripts": {
     "esbuild@0.28.2": true

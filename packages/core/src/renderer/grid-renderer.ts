@@ -102,7 +102,7 @@ export class GridRenderer {
     }
     // Headers render after grid lines so header backgrounds cover grid lines cleanly
     if (config.showColumnHeaders ?? true) {
-      this.headerLayer = new HeaderLayer();
+      this.headerLayer = new HeaderLayer(this.textMeasureCache);
       this.pipeline.addLayer(this.headerLayer);
     } else {
       this.headerLayer = null;

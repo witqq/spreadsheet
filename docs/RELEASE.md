@@ -10,6 +10,10 @@ Configure an npm GitHub Actions trusted publisher for each of the six packages w
 
 ## Prepare the complete candidate set
 
+Swift Package Manager resolves the `WitSpreadsheet` product from the same Git tag. Its sources, public WebKit bridge and bundled resources are in `Sources/`. After changing the engine or Excel parser, run `npm run build:apple` and commit the regenerated runtime and license. The package gate compares their bytes with a fresh build. The release manifest inventories `Package.swift`, the product name, minimum iOS version and resource digests.
+
+On macOS, run the shared `SpreadsheetExample` scheme in `Examples/SwiftUI/SpreadsheetExample.xcodeproj` on an iPhone simulator. Its tests exercise the standalone SwiftUI view, multiple embedded slots and the system document picker. Preserve the simulator test result with the local release evidence.
+
 Set the same version in all six public manifests and the matching `@witqq/spreadsheet` dependency range in the five dependent packages. Update the lockfile and changelog, then run from a clean feature branch:
 
 ```sh
@@ -20,7 +24,7 @@ git status --short
 
 The gate regenerates npm documentation, builds every buildable public and private workspace, typechecks every typed workspace, runs all unit tests and lint, requires a zero-vulnerability `npm audit`, validates both workflows, and creates six exact tarballs. It verifies inventories, public metadata, exports, private paths and credential-shaped content, writes one `spreadsheet-release-VERSION.json`, then installs all six tarballs and framework peers together in an isolated consumer and checks ESM, CommonJS and TypeScript resolution.
 
-The accepted record is `test-results/release/candidate-evidence.json`. Require `sourceDirty` to be `false`; retain its seven asset paths, six package digests and release-manifest digest. Do not change repository bytes after accepting them. A merge commit may reuse the candidate set only when its Git tree is byte-identical to the reviewed head.
+The accepted record is `test-results/release/candidate-evidence.json`. Require `sourceDirty` to be `false` and retain its seven asset paths, six package digests and release-manifest digest. The tag must resolve to the commit in `sourceRevision`. If merging creates a different commit, repeat the clean verification on that commit and use its manifest and evidence. Check that the release tree still matches the reviewed tree.
 
 ## Create one GitHub Release
 

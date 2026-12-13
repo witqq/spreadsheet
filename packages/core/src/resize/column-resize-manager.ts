@@ -85,6 +85,12 @@ export class ColumnResizeManager {
     return this.dragging;
   }
 
+  /** The new layout owns this boundary. Do not replay a drag's old basis. */
+  cancelReplacedWidth(column: number | ReadonlyMap<number,number>): void {
+    if (this.dragging && (typeof column === 'number' ? column === this.dragColIndex : column.has(this.dragColIndex)))
+      this.cleanupDrag();
+  }
+
   /**
    * Find which column's right border the mouse is near.
    * Returns the column index, or -1 if not near any border.

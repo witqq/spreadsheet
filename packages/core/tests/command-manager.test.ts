@@ -41,12 +41,15 @@ describe('CommandManager', () => {
     });
 
     it('clears redo stack on new execute', () => {
-      const mgr = new CommandManager();
+      const observed: boolean[] = [];
+      const mgr = new CommandManager({onAfterExecute:()=>{observed.push(mgr.canRedo());}});
       mgr.execute(new TestCommand());
       mgr.undo();
       expect(mgr.canRedo()).toBe(true);
 
+      mgr.subscribe(()=>observed.push(mgr.canRedo()));
       mgr.execute(new TestCommand());
+      expect(observed).toEqual([false,false,false]);
       expect(mgr.canRedo()).toBe(false);
       expect(mgr.redoCount).toBe(0);
     });
@@ -304,30 +307,18 @@ describe('BatchCellEditCommand', () => {
     expect(store.get(0, 1)?.value).toBe('B');
   });
 
-  it('undoes in reverse order', () => {
+  it('undoes overlapping edits in reverse order', () => {
     const store = new CellStore();
-    const undoOrder: string[] = [];
-    const origSetValue = store.setValue.bind(store);
-    let recording = false;
-
-    // Monkey-patch to track undo order
-    store.setValue = (row: number, col: number, value: unknown) => {
-      if (recording) undoOrder.push(`${row}:${col}=${String(value)}`);
-      origSetValue(row, col, value as import('../src/types/interfaces').CellValue);
-    };
-
+    store.setValue(0, 0, 'A');
     const cmd = new BatchCellEditCommand(store, [
-      { row: 0, col: 0, oldValue: null, newValue: 'A' },
-      { row: 0, col: 1, oldValue: null, newValue: 'B' },
-      { row: 1, col: 0, oldValue: null, newValue: 'C' },
+      { row: 0, col: 0, oldValue: 'A', newValue: 'B' },
+      { row: 0, col: 0, oldValue: 'B', newValue: 'C' },
     ]);
 
     cmd.execute();
-    recording = true;
+    expect(store.get(0, 0)?.value).toBe('C');
     cmd.undo();
-
-    // Should undo in reverse order: C, B, A
-    expect(undoOrder).toEqual(['1:0=null', '0:1=null', '0:0=null']);
+    expect(store.get(0, 0)?.value).toBe('A');
   });
 
   it('has descriptive description', () => {

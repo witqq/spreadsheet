@@ -108,6 +108,7 @@ See [Per-Cell Styling](/guides/styling/) for `CellStyle` properties, borders, al
 | Method | Signature | Description |
 |---|---|---|
 | `setColumnFilter` | `(col, conditions) => void` | Set filter on column |
+| `setFilterConditions` | `(conditions: FilterCondition[]) => void` | Replace all columns’ filters in one update. Each condition includes its column index. |
 | `removeColumnFilter` | `(col) => void` | Remove filter from column |
 | `clearFilters` | `() => void` | Remove all filters |
 | `getFilteredRowCount` | `() => number` | Number of visible rows after filtering |
@@ -194,7 +195,7 @@ Access via `engine.getContextMenuManager()`:
 
 | Method | Signature | Description |
 |---|---|---|
-| `addRenderLayer` | `(layer) => void` | Append a render layer |
+| `addRenderLayer` | `(layer: RenderLayer, target?: string) => void` | Pass `'before-cell-text'` for backgrounds. The default draws above cell text |
 | `insertRenderLayerBefore` | `(layer, beforeLayer) => void` | Insert layer before another |
 | `getRenderLayer` | `<T>(layerClass) => T \| undefined` | Get layer by class |
 | `removeRenderLayer` | `(layer) => void` | Remove a render layer |

@@ -12,7 +12,7 @@
 
 import type { LayoutEngine } from '../renderer/layout-engine';
 import type { ScrollManager } from '../renderer/scroll-manager';
-import type { CellStore } from '../model/cell-store';
+import { cellInput, type CellStore } from '../model/cell-store';
 import type { DataView } from '../dataview/data-view';
 import type { CellValue } from '../types/interfaces';
 import type { SpreadsheetTheme } from '../themes/theme-types';
@@ -49,6 +49,22 @@ export interface InlineEditorConfig {
   frozenColumns?: number;
 }
 
+export interface InlineInput {
+  row: number;
+  col: number;
+  originalValue: CellValue;
+  value: string;
+}
+
+export interface InlineEditorHooks {
+  exactText?: boolean;
+  keepOnScroll?: boolean;
+  label?: (input: InlineInput) => string | undefined;
+  open?: (input: InlineInput) => void;
+  beforeCommit?: (input: InlineInput, reason: EditorCloseReason) => boolean | 'handled' | undefined;
+  close?: (input: InlineInput, reason: EditorCloseReason) => void;
+}
+
 export class InlineEditor {
   private config: InlineEditorConfig;
   private textarea: HTMLTextAreaElement | null = null;
@@ -59,6 +75,8 @@ export class InlineEditor {
   private scrollHandler: (() => void) | null = null;
   private _mergeManager: MergeManager | null = null;
   private currentMergeRegion: MergedRegion | null = null;
+  private hooks: InlineEditorHooks = {};
+  private hiddenTarget = false;
 
   constructor(config: InlineEditorConfig) {
     this.config = config;
@@ -80,6 +98,11 @@ export class InlineEditor {
     return this._isEditing;
   }
 
+  /** Preserve source strings for both editor commits and clipboard operations. */
+  get exactText(): boolean {
+    return this.hooks.exactText ?? false;
+  }
+
   get editingRow(): number {
     return this.currentRow;
   }
@@ -88,14 +111,40 @@ export class InlineEditor {
     return this.currentCol;
   }
 
+  /** Current input, including a deliberately empty draft. */
+  get draftText(): string | undefined {
+    return this.textarea?.value;
+  }
+
+  get input(): InlineInput | undefined {
+    return this.textarea ? {row:this.currentRow,col:this.currentCol,originalValue:this.originalValue,value:this.textarea.value} : undefined;
+  }
+
+  setHooks(hooks: InlineEditorHooks): void { this.hooks = hooks; }
+
+  /** Reposition the same input without losing selection or an IME composition. */
+  relocate(position?: {row:number;col:number}): void {
+    this.hiddenTarget = !position;
+    if (position) { this.currentRow = position.row; this.currentCol = position.col; }
+    this.positionTextarea();
+    this.labelTextarea();
+  }
+
+  private labelTextarea(): void {
+    const input = this.input;
+    const label = input && this.hooks.label?.(input);
+    if (label) this.textarea?.setAttribute('aria-label',label);
+  }
+
   /**
    * Open the editor on the given cell. If already editing, commits the
    * current cell first.
    */
-  open(row: number, col: number, initialText?: string): void {
+  open(row: number, col: number, initialText?: string, original?: CellValue, focus = true): void {
     if (this._isEditing) {
-      this.commitAndClose('programmatic');
+      if (!this.commitAndClose('programmatic')) return;
     }
+    this.hiddenTarget = false;
 
     // Merge-aware: redirect to anchor cell
     this.currentMergeRegion = this._mergeManager?.getMergedRegion(row, col) ?? null;
@@ -110,8 +159,7 @@ export class InlineEditor {
     // Read current cell value (translate logical → physical for CellStore access)
     const physRow = this.config.dataView.getPhysicalRow(row);
     const cellData = this.config.cellStore.get(physRow, col);
-    // For formula cells, show the raw formula string for editing
-    this.originalValue = cellData?.formula ?? cellData?.value ?? null;
+    this.originalValue = original !== undefined ? original : cellInput(cellData);
 
     // Create textarea
     this.textarea = document.createElement('textarea');
@@ -125,15 +173,16 @@ export class InlineEditor {
     // Position and style
     this.positionTextarea();
     this.styleTextarea();
+    this.labelTextarea();
 
     // Append to container
     this.config.container.appendChild(this.textarea);
-    this.textarea.focus();
+    if (focus) this.textarea.focus();
     if (initialText !== undefined) {
       // Type-to-edit: cursor at end of initial text
       const len = this.textarea.value.length;
       this.textarea.setSelectionRange(len, len);
-    } else {
+    } else if (focus) {
       this.textarea.select();
     }
 
@@ -143,6 +192,10 @@ export class InlineEditor {
     // Scroll handler: commit and close on scroll (only for non-frozen cells)
     this.scrollHandler = () => {
       if (this._isEditing) {
+        if (this.hooks.keepOnScroll) {
+          this.positionTextarea();
+          return;
+        }
         const frozenRows = this.config.frozenRows ?? 0;
         const frozenCols = this.config.frozenColumns ?? 0;
         const inFrozenRow = this.currentRow < frozenRows;
@@ -161,34 +214,43 @@ export class InlineEditor {
     this.config.scrollContainer.addEventListener('scroll', this.scrollHandler, { passive: true });
 
     this._isEditing = true;
+    this.hooks.open?.(this.input!);
   }
 
   /**
    * Commit the current value and close the editor.
    * If the value hasn't changed, no commit event is fired.
    */
-  commitAndClose(reason: EditorCloseReason): void {
-    if (!this._isEditing || !this.textarea) return;
+  commitAndClose(reason: EditorCloseReason): boolean {
+    if (!this._isEditing || !this.textarea) return true;
 
     const newValueStr = this.textarea.value;
 
     // Coerce first so comparison uses the same type as originalValue
-    const coerced = this.coerceValue(newValueStr);
+    const coerced = this.exactText ? newValueStr : this.coerceValue(newValueStr);
 
     // Only fire commit if value actually changed
-    if (coerced !== this.originalValue) {
+    const changed = this.exactText ? newValueStr !== String(this.originalValue ?? '') : coerced !== this.originalValue;
+    if (changed) {
+      const allowed = this.hooks.beforeCommit?.(this.input!,reason);
+      if (allowed === false) {
+        this.textarea.focus({preventScroll:true});
+        this.positionTextarea();
+        return false;
+      }
       // CellStore update is handled by the command system via onCommit
-      this.config.onCommit(this.currentRow, this.currentCol, this.originalValue, coerced);
+      if (allowed !== 'handled') this.config.onCommit(this.currentRow, this.currentCol, this.originalValue, coerced);
     }
 
     this.close(reason);
+    return true;
   }
 
   /**
    * Cancel editing and close without committing.
    */
-  cancelAndClose(): void {
-    this.close('escape');
+  cancelAndClose(reason: 'escape' | 'programmatic' = 'escape'): void {
+    this.close(reason);
   }
 
   private coerceValue(str: string): CellValue {
@@ -209,7 +271,8 @@ export class InlineEditor {
     return str;
   }
 
-  private positionTextarea(): void {
+  /** Refresh geometry without changing the address, hidden state or selection. */
+  positionTextarea(): void {
     if (!this.textarea) return;
 
     const le = this.config.layoutEngine;
@@ -250,6 +313,18 @@ export class InlineEditor {
     }
 
     const s = this.textarea.style;
+    if (this.hooks.keepOnScroll) {
+      const viewport = this.config.scrollContainer;
+      const outside = this.hiddenTarget || x + width <= le.rowNumberWidth || y + height <= le.headerHeight ||
+        x >= viewport.clientWidth || y >= viewport.clientHeight;
+      this.textarea.dataset.attached = String(!outside);
+      if (outside) {
+        height = height || le.rowHeight;
+        x = le.rowNumberWidth;
+        y = Math.max(le.headerHeight, viewport.clientHeight - height);
+        width = Math.max(1,viewport.clientWidth - x);
+      }
+    }
     s.position = 'absolute';
     s.left = `${x}px`;
     s.top = `${y}px`;
@@ -307,6 +382,7 @@ export class InlineEditor {
   private close(reason: EditorCloseReason): void {
     if (!this._isEditing) return;
 
+    const input = this.input;
     this._isEditing = false;
 
     // Remove textarea
@@ -325,6 +401,7 @@ export class InlineEditor {
     }
 
     this.config.onClose(reason);
+    if (input) this.hooks.close?.(input,reason);
   }
 
   /** Clean up when the engine is destroyed. */

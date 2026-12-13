@@ -13,6 +13,7 @@ export const enLocale: Required<SpreadsheetLocale> = {
   formatLocale: 'en-US',
 
   contextMenu: {
+    filterColumn: 'Filter column',
     cut: 'Cut',
     copy: 'Copy',
     paste: 'Paste',
@@ -21,6 +22,9 @@ export const enLocale: Required<SpreadsheetLocale> = {
     insertRowAbove: 'Insert Row Above',
     insertRowBelow: 'Insert Row Below',
     deleteRow: 'Delete Row',
+    insertColumnBefore: 'Insert Column Before',
+    insertColumnAfter: 'Insert Column After',
+    deleteColumn: 'Delete Column',
   },
 
   datePicker: {
@@ -67,6 +71,9 @@ export const enLocale: Required<SpreadsheetLocale> = {
     greaterOrEqual: 'Greater or equal',
     lessOrEqual: 'Less or equal',
     between: 'Between',
+    currentFilter: 'Current filter',
+    oneOf: 'One of',
+    noneOf: 'None of',
     isEmpty: 'Is empty',
     isNotEmpty: 'Is not empty',
     valuePlaceholder: 'Filter value...',

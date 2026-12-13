@@ -5,35 +5,50 @@
  * ConditionalFormatLayer — renders cell backgrounds, data bars, and icons
  * based on conditional formatting rules.
  *
- * Uses destination-over compositing to paint behind existing content
- * (text, selection overlays) regardless of layer order.
+ * The plugin paints backgrounds before native cell content and supplies text formatting on demand.
  */
 
 import type { RenderLayer, RenderContext } from '@witqq/spreadsheet';
 import type {
   ConditionalFormatRule,
-  ValueCondition,
-  GradientScaleCondition,
-  DataBarCondition,
-  IconSetCondition,
   ComparisonOperator,
+  CellData,
   CellValue,
 } from '@witqq/spreadsheet';
 import type { CellStore } from '@witqq/spreadsheet';
 import type { DataView } from '@witqq/spreadsheet';
 
+interface CellArea {
+  ctx: CanvasRenderingContext2D;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function fill(area: CellArea, color: string, alpha = 1, width = area.width): void {
+  const { ctx, x, y, height } = area;
+  ctx.fillStyle = color;
+  ctx.globalAlpha = alpha;
+  ctx.fillRect(x, y, width, height);
+  ctx.globalAlpha = 1;
+}
+
 export class ConditionalFormatLayer implements RenderLayer {
   private readonly cellStore: CellStore;
   private readonly dataView: DataView;
   private rules: ConditionalFormatRule[] = [];
+  private hasTextRules = false;
 
-  constructor(cellStore: CellStore, dataView: DataView) {
+  constructor(cellStore: CellStore, dataView: DataView,
+    private readonly phase: 'all' | 'background' | 'foreground' = 'all') {
     this.cellStore = cellStore;
     this.dataView = dataView;
   }
 
   setRules(rules: ConditionalFormatRule[]): void {
     this.rules = [...rules].sort((a, b) => a.priority - b.priority);
+    this.hasTextRules = rules.some(rule => rule.condition.type === 'iconSet' || rule.style?.textColor);
   }
 
   getRules(): readonly ConditionalFormatRule[] {
@@ -55,6 +70,7 @@ export class ConditionalFormatLayer implements RenderLayer {
 
     // Paint on top of background; alpha blending makes gradients/bars translucent
     ctx.globalCompositeOperation = 'source-over';
+    ctx.font = `${rc.theme.fonts.cellSize}px ${rc.theme.fonts.cell}`;
 
     for (let r = viewport.startRow; r <= viewport.endRow; r++) {
       const physRow = this.dataView.getPhysicalRow(r);
@@ -63,7 +79,7 @@ export class ConditionalFormatLayer implements RenderLayer {
         if (mergeManager?.isHiddenCell(physRow, c)) continue;
 
         const cellData = this.cellStore.get(physRow, c);
-        const cellValue = cellData?.value ?? null;
+        if (!cellData || cellData.value == null) continue;
 
         const cr = colRects[c];
         if (!cr) continue;
@@ -93,186 +109,76 @@ export class ConditionalFormatLayer implements RenderLayer {
           }
         }
 
-        this.applyRules(ctx, physRow, c, cellValue, x, y, cellWidth, cellHeight, rc.theme.colors.background);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x + 1, y + 1, cellWidth - 2, cellHeight - 2);
+        ctx.clip();
+        const format = this.evaluate(physRow, c, cellData, { ctx, x, y, width: cellWidth, height: cellHeight });
+        // Standalone layers may also be used outside a grid with no native text renderer.
+        if (format && this.phase !== 'background') {
+          ctx.fillStyle = format.textColor ?? rc.theme.colors.cellText;
+          ctx.textBaseline = 'middle';
+          ctx.textAlign = 'left';
+          ctx.fillText(cellData.displayValue ?? format.displayValue ?? String(cellData.value), x + 4, y + cellHeight / 2);
+        }
+        ctx.restore();
       }
     }
 
     ctx.restore();
   }
 
-  private applyRules(
-    ctx: CanvasRenderingContext2D,
-    physRow: number,
-    col: number,
-    cellValue: CellValue,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    bgColor: string,
-  ): void {
-    // Clip to cell interior (inset 1px) to preserve grid lines at cell boundaries
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(x + 1, y + 1, w - 2, h - 2);
-    ctx.clip();
+  /** The grid supplies the real cell to its type renderer, without mutating stored styles. */
+  getTextFormat(row: number, col: number, cell: CellData) {
+    return this.hasTextRules ? this.evaluate(row, col, cell) : undefined;
+  }
 
+  /** A background pass and a text lookup must observe the same priority and stopIfTrue rules. */
+  private evaluate(row: number, col: number, cell: CellData, paint?: CellArea) {
+    const value = toNumber(cell.value);
+    if (value === null) return;
+    let textColor: string | undefined;
+    let displayValue: string | undefined;
+    const includeText = !paint || this.phase !== 'background';
+    const background = this.phase === 'foreground' ? undefined : paint;
     for (const rule of this.rules) {
-      if (!this.cellInRange(physRow, col, rule)) continue;
-
+      const { startRow, endRow, startCol, endCol } = rule.range;
+      if (row < startRow || row > endRow || col < startCol || col > endCol) continue;
       const condition = rule.condition;
-      let applied = false;
 
       switch (condition.type) {
         case 'value':
-          applied = this.renderValueCondition(ctx, cellValue, condition, rule, x, y, w, h, bgColor);
+          if (!evaluateComparison(value, condition.operator, condition.value, condition.value2)) continue;
+          if (background && rule.style?.bgColor) fill(background, rule.style.bgColor);
+          if (includeText && rule.style?.textColor) textColor = rule.style.textColor;
           break;
         case 'gradientScale':
-          applied = this.renderGradientScale(ctx, cellValue, condition, x, y, w, h);
+          if (condition.stops.length < 2) continue;
+          if (background) fill(background, interpolateColor(value, condition.stops), 0.5);
           break;
-        case 'dataBar':
-          applied = this.renderDataBar(ctx, cellValue, condition, x, y, w, h);
+        case 'dataBar': {
+          const min = condition.minValue ?? 0;
+          const max = condition.maxValue ?? 100;
+          if (max <= min) continue;
+          if (background) {
+            const ratio = Math.max(0, Math.min(1, (value - min) / (max - min)));
+            fill(background, condition.color, 0.3, Math.round(background.width * ratio));
+          }
           break;
+        }
         case 'iconSet':
-          applied = this.renderIconSet(ctx, cellValue, condition, x, y, w, h, bgColor);
+          // An explicit display string may carry a calculation error.
+          if (cell.displayValue !== undefined) continue;
+          if (includeText) {
+            const sorted = [...condition.thresholds].sort((a, b) => b.value - a.value);
+            const icon = (sorted.find(t => value >= t.value) ?? sorted.at(-1))?.icon;
+            if (icon) displayValue = icon;
+          }
           break;
       }
-
-      if (applied && rule.stopIfTrue) break;
+      if (rule.stopIfTrue) break;
     }
-
-    ctx.restore();
-  }
-
-  private cellInRange(physRow: number, col: number, rule: ConditionalFormatRule): boolean {
-    const { startRow, endRow, startCol, endCol } = rule.range;
-    return physRow >= startRow && physRow <= endRow && col >= startCol && col <= endCol;
-  }
-
-  private renderValueCondition(
-    ctx: CanvasRenderingContext2D,
-    cellValue: CellValue,
-    condition: ValueCondition,
-    rule: ConditionalFormatRule,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    bgColor: string,
-  ): boolean {
-    if (!evaluateComparison(cellValue, condition.operator, condition.value, condition.value2)) {
-      return false;
-    }
-    if (rule.style?.bgColor) {
-      ctx.fillStyle = rule.style.bgColor;
-      ctx.fillRect(x, y, w, h);
-    }
-    if (rule.style?.textColor && cellValue != null) {
-      // Clear cell area and re-render text with conditional format color
-      ctx.clearRect(x, y, w, h);
-      ctx.fillStyle = rule.style.bgColor ?? bgColor;
-      ctx.fillRect(x, y, w, h);
-      ctx.fillStyle = rule.style.textColor;
-      ctx.textBaseline = 'middle';
-      ctx.textAlign = 'left';
-      ctx.fillText(String(cellValue), x + 4, y + h / 2);
-    }
-    return true;
-  }
-
-  private renderGradientScale(
-    ctx: CanvasRenderingContext2D,
-    cellValue: CellValue,
-    condition: GradientScaleCondition,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-  ): boolean {
-    const num = toNumber(cellValue);
-    if (num === null || condition.stops.length < 2) return false;
-
-    const color = interpolateColor(num, condition.stops);
-    ctx.globalAlpha = 0.5;
-    ctx.fillStyle = color;
-    ctx.fillRect(x, y, w, h);
-    ctx.globalAlpha = 1.0;
-    return true;
-  }
-
-  private renderDataBar(
-    ctx: CanvasRenderingContext2D,
-    cellValue: CellValue,
-    condition: DataBarCondition,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-  ): boolean {
-    const num = toNumber(cellValue);
-    if (num === null) return false;
-
-    const min = condition.minValue ?? 0;
-    const max = condition.maxValue ?? 100;
-    if (max <= min) return false;
-
-    const ratio = Math.max(0, Math.min(1, (num - min) / (max - min)));
-    const barWidth = Math.round(w * ratio);
-
-    if (barWidth > 0) {
-      ctx.fillStyle = condition.color;
-      ctx.globalAlpha = 0.3;
-      ctx.fillRect(x, y, barWidth, h);
-      ctx.globalAlpha = 1.0;
-    }
-    return true;
-  }
-
-  private renderIconSet(
-    ctx: CanvasRenderingContext2D,
-    cellValue: CellValue,
-    condition: IconSetCondition,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    bgColor: string,
-  ): boolean {
-    const num = toNumber(cellValue);
-    if (num === null) return false;
-
-    const sorted = [...condition.thresholds].sort((a, b) => b.value - a.value);
-    let icon = sorted[sorted.length - 1]?.icon ?? '';
-    for (const threshold of sorted) {
-      if (num >= threshold.value) {
-        icon = threshold.icon;
-        break;
-      }
-    }
-
-    if (icon) {
-      ctx.save();
-      // Clip to cell rect to prevent overflow
-      ctx.beginPath();
-      ctx.rect(x, y, w, h);
-      ctx.clip();
-      // Clear cell area to erase the number drawn by CellTextLayer
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.clearRect(x, y, w, h);
-      // Draw cell background using theme color
-      ctx.fillStyle = bgColor;
-      ctx.fillRect(x, y, w, h);
-      // Draw icon
-      ctx.fillStyle = '#000000';
-      ctx.font = `${Math.floor(h * 0.6)}px sans-serif`;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(icon, x + 2, y + h / 2);
-      ctx.restore();
-      // Restore compositing mode for subsequent rules
-      ctx.globalCompositeOperation = 'source-over';
-    }
-    return true;
+    if (textColor || displayValue) return { textColor, displayValue };
   }
 }
 

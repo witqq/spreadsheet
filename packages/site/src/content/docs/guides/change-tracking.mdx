@@ -22,7 +22,7 @@ flowchart LR
 - **undefined** — Cell has not been modified since baseline
 - **changed** — Cell value differs from baseline
 - **saving** — Save operation in progress
-- **saved** — Successfully persisted (auto-clears after short delay)
+- **saved** — The current input becomes the baseline and the cell leaves the changed list
 - **error** — Save operation failed
 
 <ChangeTrackingDemo client:visible />
@@ -88,6 +88,10 @@ tracker.setCellStatus(row, col, 'saved');
 tracker.setCellStatus(row, col, 'error');
 ```
 
+## Replacing a cell from the server
+
+After replacing a cell's input, call `tracker.resetCell(row, col)` with its physical row and column. The next edit uses the replacement as its baseline. Other cells keep their tracking state. Clearing a status removes `status` and `errorMessage` while keeping links, progress, comments and other metadata.
+
 ## API Reference
 
 ### ChangeTracker
@@ -95,7 +99,8 @@ tracker.setCellStatus(row, col, 'error');
 | Method | Signature | Description |
 |---|---|---|
 | `captureBaseline` | `() => void` | Snapshot current state as baseline |
-| `setCellStatus` | `(row: number, col: number, status: CellStatus) => void` | Set cell status |
-| `getCellStatus` | `(row: number, col: number) => CellStatus \| undefined` | Get cell status |
+| `setCellStatus` | `(row: number, col: number, status: CellMetadata['status'], errorMessage?: string) => void` | Pass `undefined` to clear the status |
+| `getCellStatus` | `(row: number, col: number) => CellMetadata['status']` | Get cell status |
 | `getChangedCells` | `() => Array<{ row: number; col: number }>` | List all modified cells |
-| `clearChanges` | `() => void` | Clear all tracking data |
+| `resetCell` | `(row: number, col: number) => void` | Forget one cell's baseline, changed flag and status |
+| `clearChanges` | `() => void` | Clear baselines, the changed list and changed or error statuses on tracked cells |

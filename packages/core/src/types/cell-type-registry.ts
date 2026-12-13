@@ -19,6 +19,9 @@ import { formatDate, toDate } from '../utils/date-format';
 
 export type CellAlignment = 'left' | 'center' | 'right';
 
+type CellTextFormat = { textColor?: string; displayValue?: string };
+type TextFormatter = (row: number, col: number, cell: CellData) => CellTextFormat | undefined;
+
 /** Position of a cell decorator relative to cell content. */
 export type CellDecoratorPosition = 'left' | 'right' | 'overlay' | 'underlay';
 
@@ -247,6 +250,7 @@ const dateRenderer: CellTypeRenderer = {
 export class CellTypeRegistry {
   private readonly renderers = new Map<CellType, CellTypeRenderer>();
   private readonly decoratorRegistrations: CellDecoratorRegistration[] = [];
+  private readonly textFormatters: TextFormatter[] = [];
   private formatLocale: string = 'en-US';
   private animatedCount = 0;
   private onAnimatedChange: ((hasAnimated: boolean) => void) | null = null;
@@ -260,13 +264,33 @@ export class CellTypeRegistry {
   }
 
   /** Get the renderer for a given cell type. Falls back to string renderer. */
-  get(type: CellType): CellTypeRenderer {
+  get(type: CellType, value?: CellValue): CellTypeRenderer {
+    if (type === 'formula' && !this.renderers.has(type) && value !== undefined)
+      return this.get(this.detectType(value));
     return this.renderers.get(type) ?? stringRenderer;
   }
 
   /** Register a custom cell type renderer. */
   register(type: CellType, renderer: CellTypeRenderer): void {
     this.renderers.set(type, renderer);
+  }
+
+  /** Format native cell text by physical address. Unsubscribe when the plugin is removed. */
+  addTextFormatter(format: TextFormatter): () => void {
+    this.textFormatters.push(format);
+    return () => {
+      const index = this.textFormatters.indexOf(format);
+      if (index >= 0) this.textFormatters.splice(index, 1);
+    };
+  }
+
+  /** The most recently registered matching formatter takes precedence. */
+  getTextFormat(row: number, col: number, cell: CellData): CellTextFormat | undefined {
+    for (let i = this.textFormatters.length - 1; i >= 0; i--) {
+      const format = this.textFormatters[i](row, col, cell);
+      if (format) return format;
+    }
+    return undefined;
   }
 
   /** Set the format locale for number and date renderers. */

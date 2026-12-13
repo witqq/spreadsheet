@@ -11,6 +11,7 @@ export const ruLocale: Required<SpreadsheetLocale> = {
   formatLocale: 'ru-RU',
 
   contextMenu: {
+    filterColumn: 'Фильтр столбца',
     cut: 'Вырезать',
     copy: 'Копировать',
     paste: 'Вставить',
@@ -19,6 +20,9 @@ export const ruLocale: Required<SpreadsheetLocale> = {
     insertRowAbove: 'Вставить строку выше',
     insertRowBelow: 'Вставить строку ниже',
     deleteRow: 'Удалить строку',
+    insertColumnBefore: 'Вставить столбец слева',
+    insertColumnAfter: 'Вставить столбец справа',
+    deleteColumn: 'Удалить столбец',
   },
 
   datePicker: {
@@ -65,6 +69,9 @@ export const ruLocale: Required<SpreadsheetLocale> = {
     greaterOrEqual: 'Больше или равно',
     lessOrEqual: 'Меньше или равно',
     between: 'Между',
+    currentFilter: 'Текущий фильтр',
+    oneOf: 'В списке',
+    noneOf: 'Вне списка',
     isEmpty: 'Пусто',
     isNotEmpty: 'Не пусто',
     valuePlaceholder: 'Значение фильтра...',

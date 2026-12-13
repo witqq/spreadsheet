@@ -16,6 +16,7 @@ import type { SpreadsheetTheme } from '../themes/theme-types';
 
 /** Event payload for cell click and double-click. */
 export interface CellEvent {
+  inputType?: 'mouse' | 'touch';
   row: number;
   col: number;
   value: CellValue;

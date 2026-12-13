@@ -8,7 +8,8 @@
  * comparison, concatenation, and built-in functions.
  */
 
-import type { ASTNode, RangeNode } from './parser';
+import type { ASTNode } from './parser';
+import { checkAddress, FormulaBudget, visitRange, type FormulaEvaluationOptions } from './budget';
 import {
   FormulaError,
   FormulaErrorType,
@@ -52,113 +53,65 @@ function toString(val: unknown): string {
 
 // ─── Range Expansion ─────────────────────────────────
 
-function expandRange(
-  range: RangeNode,
-  resolver: CellValueResolver,
-): (unknown)[] {
-  const values: unknown[] = [];
-  const startRow = Math.min(range.start.row, range.end.row);
-  const endRow = Math.max(range.start.row, range.end.row);
-  const startCol = Math.min(range.start.col, range.end.col);
-  const endCol = Math.max(range.start.col, range.end.col);
+type AggregateKind = 'sum' | 'average' | 'min' | 'max' | 'count' | 'counta';
 
-  for (let r = startRow; r <= endRow; r++) {
-    for (let c = startCol; c <= endCol; c++) {
-      values.push(resolver.getCellValue(r, c));
-    }
-  }
-  return values;
+interface Calculation {
+  numericResult?: boolean;
+  budget: FormulaBudget;
+  bounds: FormulaEvaluationOptions['bounds'];
 }
 
-/** Flatten arguments — ranges expand to arrays of values. */
-function flattenArgs(
-  args: ASTNode[],
-  resolver: CellValueResolver,
-  evalNode: (node: ASTNode) => FormulaResult,
-): unknown[] {
-  const result: unknown[] = [];
+function aggregate(kind: AggregateKind, args: ASTNode[], resolver: CellValueResolver,
+  evalNode: (node: ASTNode) => FormulaResult, calc: Calculation): FormulaResult {
+  let total = 0, count = 0, nonempty = 0, extreme = kind === 'min' ? Infinity : -Infinity;
+  function accept(value: unknown): void {
+    if (value instanceof FormulaError && kind === 'sum') throw value;
+    if (value != null && value !== '') nonempty++;
+    if (typeof value !== 'number') return;
+    count++; total += value;
+    if (kind === 'min') extreme = Math.min(extreme,value);
+    if (kind === 'max') extreme = Math.max(extreme,value);
+  }
   for (const arg of args) {
     if (arg.type === 'Range') {
-      result.push(...expandRange(arg, resolver));
-    } else {
-      result.push(evalNode(arg));
-    }
+      visitRange(arg, calc.budget, calc.bounds, (row,col) => accept(resolver.getCellValue(row,col)));
+    } else accept(evalNode(arg));
   }
-  return result;
-}
-
-/** Extract numeric values from a flat list. Booleans from ranges are ignored for aggregate functions. */
-function numericValues(values: unknown[]): number[] {
-  const nums: number[] = [];
-  for (const v of values) {
-    if (v instanceof FormulaError) continue;
-    if (typeof v === 'number') {
-      nums.push(v);
-    }
-    // Booleans and strings from ranges are ignored
+  switch (kind) {
+    case 'count': return count;
+    case 'counta': return nonempty;
+    case 'average': return count ? total / count : new FormulaError(FormulaErrorType.DIV0, 'AVERAGE: no numeric values');
+    case 'min': case 'max': return count ? extreme : 0;
+    case 'sum': return total;
   }
-  return nums;
 }
 
 // ─── Built-in Functions ──────────────────────────────
 
-type FnImpl = (args: ASTNode[], resolver: CellValueResolver, evalNode: (n: ASTNode) => FormulaResult) => FormulaResult;
+type FnImpl = (args: ASTNode[], resolver: CellValueResolver, evalNode: (n: ASTNode, numeric?: boolean) => FormulaResult, calc: Calculation) => FormulaResult;
 
 const FUNCTIONS: Record<string, FnImpl> = {
-  SUM(args, resolver, evalNode) {
-    const flat = flattenArgs(args, resolver, evalNode);
-    // Check for errors first
-    for (const v of flat) {
-      if (v instanceof FormulaError) return v;
-    }
-    const nums = numericValues(flat);
-    return nums.reduce((a, b) => a + b, 0);
-  },
+  SUM: (args,resolver,evalNode,calc) => aggregate('sum',args,resolver,evalNode,calc),
+  AVERAGE: (args,resolver,evalNode,calc) => aggregate('average',args,resolver,evalNode,calc),
+  COUNT: (args,resolver,evalNode,calc) => aggregate('count',args,resolver,evalNode,calc),
+  MIN: (args,resolver,evalNode,calc) => aggregate('min',args,resolver,evalNode,calc),
+  MAX: (args,resolver,evalNode,calc) => aggregate('max',args,resolver,evalNode,calc),
+  COUNTA: (args,resolver,evalNode,calc) => aggregate('counta',args,resolver,evalNode,calc),
 
-  AVERAGE(args, resolver, evalNode) {
-    const flat = flattenArgs(args, resolver, evalNode);
-    const nums = numericValues(flat);
-    if (nums.length === 0) return new FormulaError(FormulaErrorType.DIV0, 'AVERAGE: no numeric values');
-    return nums.reduce((a, b) => a + b, 0) / nums.length;
-  },
-
-  COUNT(args, resolver, evalNode) {
-    const flat = flattenArgs(args, resolver, evalNode);
-    let count = 0;
-    for (const v of flat) {
-      if (typeof v === 'number') count++;
-    }
-    return count;
-  },
-
-  MIN(args, resolver, evalNode) {
-    const flat = flattenArgs(args, resolver, evalNode);
-    const nums = numericValues(flat);
-    if (nums.length === 0) return 0;
-    return Math.min(...nums);
-  },
-
-  MAX(args, resolver, evalNode) {
-    const flat = flattenArgs(args, resolver, evalNode);
-    const nums = numericValues(flat);
-    if (nums.length === 0) return 0;
-    return Math.max(...nums);
-  },
-
-  IF(args, _resolver, evalNode) {
+  IF(args, _resolver, evalNode, {numericResult}) {
     if (args.length < 2) return new FormulaError(FormulaErrorType.VALUE, 'IF requires 2-3 arguments');
     const condition = evalNode(args[0]);
     if (condition instanceof FormulaError) return condition;
     const truthValue = toBoolean(condition);
     if (truthValue) {
-      return evalNode(args[1]);
+      return evalNode(args[1], numericResult);
     }
-    return args.length >= 3 ? evalNode(args[2]) : false;
+    return args.length >= 3 ? evalNode(args[2], numericResult) : false;
   },
 
   ABS(args, _resolver, evalNode) {
     if (args.length !== 1) return new FormulaError(FormulaErrorType.VALUE, 'ABS requires 1 argument');
-    const val = evalNode(args[0]);
+    const val = evalNode(args[0], true);
     const n = toNumber(val);
     if (n instanceof FormulaError) return n;
     return Math.abs(n);
@@ -168,13 +121,13 @@ const FUNCTIONS: Record<string, FnImpl> = {
     if (args.length < 1 || args.length > 2) {
       return new FormulaError(FormulaErrorType.VALUE, 'ROUND requires 1-2 arguments');
     }
-    const val = evalNode(args[0]);
+    const val = evalNode(args[0], true);
     const n = toNumber(val);
     if (n instanceof FormulaError) return n;
 
     let digits = 0;
     if (args.length === 2) {
-      const d = evalNode(args[1]);
+      const d = evalNode(args[1], true);
       const dNum = toNumber(d);
       if (dNum instanceof FormulaError) return dNum;
       digits = Math.trunc(dNum);
@@ -184,14 +137,6 @@ const FUNCTIONS: Record<string, FnImpl> = {
     return Math.round(n * factor) / factor;
   },
 
-  COUNTA(args, resolver, evalNode) {
-    const flat = flattenArgs(args, resolver, evalNode);
-    let count = 0;
-    for (const v of flat) {
-      if (v != null && v !== '') count++;
-    }
-    return count;
-  },
 
   NOT(args, _resolver, evalNode) {
     if (args.length !== 1) return new FormulaError(FormulaErrorType.VALUE, 'NOT requires 1 argument');
@@ -220,12 +165,14 @@ const FUNCTIONS: Record<string, FnImpl> = {
     return false;
   },
 
-  CONCATENATE(args, _resolver, evalNode) {
+  CONCATENATE(args, _resolver, evalNode, {budget}) {
     let result = '';
     for (const arg of args) {
       const val = evalNode(arg);
       if (val instanceof FormulaError) return val;
-      result += toString(val);
+      const piece = toString(val);
+      budget.text(result.length + piece.length);
+      result += piece;
     }
     return result;
   },
@@ -260,7 +207,7 @@ const FUNCTIONS: Record<string, FnImpl> = {
     const str = toString(val);
     let numChars = 1;
     if (args.length === 2) {
-      const n = evalNode(args[1]);
+      const n = evalNode(args[1], true);
       const num = toNumber(n);
       if (num instanceof FormulaError) return num;
       numChars = Math.max(0, Math.trunc(num));
@@ -277,7 +224,7 @@ const FUNCTIONS: Record<string, FnImpl> = {
     const str = toString(val);
     let numChars = 1;
     if (args.length === 2) {
-      const n = evalNode(args[1]);
+      const n = evalNode(args[1], true);
       const num = toNumber(n);
       if (num instanceof FormulaError) return num;
       numChars = Math.max(0, Math.trunc(num));
@@ -299,9 +246,25 @@ const FUNCTIONS: Record<string, FnImpl> = {
 
 export function evaluate(
   node: ASTNode,
-  resolver: CellValueResolver,
+  source: CellValueResolver,
+  options: FormulaEvaluationOptions = {},
 ): FormulaResult {
-  function evalNode(n: ASTNode): FormulaResult {
+  const budget = options.budget ?? new FormulaBudget();
+  const resolver: CellValueResolver = {
+    getCellValue(row,col) {
+      const value = source.getCellValue(row,col);
+      if (options.numericReferences && value instanceof FormulaError) throw value;
+      if (options.numericReferences === true) {
+        if (typeof value !== 'number' || !Number.isFinite(value))
+          throw new FormulaError(FormulaErrorType.VALUE, value == null || value === '' ? 'Empty source cell' : 'Nonnumeric source cell');
+      }
+      return value;
+    },
+  };
+  function evalNode(n: ASTNode, arithmetic = false): FormulaResult {
+    return budget.nested(() => run(n,arithmetic));
+  }
+  function run(n: ASTNode, arithmetic: boolean): FormulaResult {
     switch (n.type) {
       case 'Number':
         return n.value;
@@ -316,7 +279,7 @@ export function evaluate(
         return n.error;
 
       case 'Percent': {
-        const val = evalNode(n.operand);
+        const val = evalNode(n.operand,true);
         const num = toNumber(val);
         if (num instanceof FormulaError) return num;
         return num / 100;
@@ -326,9 +289,13 @@ export function evaluate(
         if (n.row < 0 || n.col < 0) {
           return new FormulaError(FormulaErrorType.REF, `Invalid reference: ${n.ref}`);
         }
+        checkAddress(n.row, n.col, options.bounds);
+        budget.reference(1);
         const cellVal = resolver.getCellValue(n.row, n.col);
         if (cellVal instanceof FormulaError) return cellVal;
-        if (cellVal == null) return 0;
+        if (options.numericReferences === 'arithmetic' && arithmetic && typeof cellVal !== 'number')
+          return new FormulaError(FormulaErrorType.VALUE,cellVal == null || cellVal === '' ? 'Empty source cell' : 'Nonnumeric source cell');
+        if (cellVal == null) return options.numericReferences === 'arithmetic' ? '' : 0;
         if (typeof cellVal === 'number' || typeof cellVal === 'string' || typeof cellVal === 'boolean') {
           return cellVal;
         }
@@ -340,7 +307,7 @@ export function evaluate(
         return new FormulaError(FormulaErrorType.VALUE, 'Range used outside function');
 
       case 'UnaryOp': {
-        const operand = evalNode(n.operand);
+        const operand = evalNode(n.operand,true);
         if (operand instanceof FormulaError) return operand;
         const num = toNumber(operand);
         if (num instanceof FormulaError) return num;
@@ -355,7 +322,7 @@ export function evaluate(
         if (!fn) {
           return new FormulaError(FormulaErrorType.NAME, `Unknown function: ${n.name}`);
         }
-        return fn(n.args, resolver, evalNode);
+        return fn(n.args, resolver, evalNode, {budget,bounds:options.bounds,numericResult:arithmetic});
       }
     }
   }
@@ -367,16 +334,19 @@ export function evaluate(
       if (l instanceof FormulaError) return l;
       const r = evalNode(right);
       if (r instanceof FormulaError) return r;
-      return toString(l) + toString(r);
+      const leftText = toString(l), rightText = toString(r);
+      budget.text(leftText.length + rightText.length);
+      return leftText + rightText;
     }
 
-    const lVal = evalNode(left);
+    const comparison = ['=','<>','<','>','<=','>='].includes(op);
+    const lVal = evalNode(left,!comparison);
     if (lVal instanceof FormulaError) return lVal;
-    const rVal = evalNode(right);
+    const rVal = evalNode(right,!comparison);
     if (rVal instanceof FormulaError) return rVal;
 
     // Comparison operators work with mixed types
-    if (op === '=' || op === '<>' || op === '<' || op === '>' || op === '<=' || op === '>=') {
+    if (comparison) {
       return evalComparison(op, lVal, rVal);
     }
 
@@ -434,5 +404,14 @@ export function evaluate(
     }
   }
 
-  return evalNode(node);
+  try {
+    const result = evalNode(node, node.type === 'CellRef');
+    if (typeof result === 'number' && !Number.isFinite(result))
+      return new FormulaError(FormulaErrorType.NUM, 'Result is outside the numeric range');
+    if (typeof result === 'string') budget.text(result.length);
+    return result;
+  } catch (error) {
+    if (error instanceof FormulaError) return error;
+    throw error;
+  }
 }

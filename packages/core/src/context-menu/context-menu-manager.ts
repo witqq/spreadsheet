@@ -10,6 +10,7 @@
  */
 
 import type { EventBus } from '../events/event-bus';
+import type { ClipboardRange } from '../clipboard/clipboard-manager';
 import type { GridMouseEvent } from '../events/event-types';
 import type { SpreadsheetTheme } from '../themes/theme-types';
 import type { SpreadsheetEngine } from '../engine/spreadsheet-engine';
@@ -20,6 +21,10 @@ export type MenuContext = 'cell' | 'header' | 'row-number' | 'corner';
 
 export interface MenuActionContext {
   readonly row: number;
+  /** Source row at menu opening, before any subsequent sort or filter. */
+  readonly physicalRow?: number;
+  /** Rows selected when the menu opened. Null means there was no source range. */
+  readonly clipboardRange?: ClipboardRange | null;
   readonly col: number;
   readonly region: string;
   readonly engine: SpreadsheetEngine;
@@ -74,6 +79,7 @@ export class ContextMenuManager {
   private readonly items: Map<string, ContextMenuItem> = new Map();
   private menuStack: MenuLevel[] = [];
   private currentContext: MenuActionContext | null = null;
+  private rowRevision = 0;
   private outsideClickTimer: ReturnType<typeof setTimeout> | null = null;
   private submenuOpenTimer: ReturnType<typeof setTimeout> | null = null;
   private submenuCloseTimer: ReturnType<typeof setTimeout> | null = null;
@@ -105,6 +111,21 @@ export class ContextMenuManager {
   /** Whether the context menu is currently open. */
   get isOpen(): boolean {
     return this.menuStack.length > 0;
+  }
+
+  /** Asynchronous menu actions can outlive the menu that started them. */
+  get rowsRevision(): number {
+    return this.rowRevision;
+  }
+
+  /** A physical index can be reused after a row replacement or structural change. */
+  invalidateRows(start = 0, endExclusive = Infinity): void {
+    this.rowRevision++;
+    const ctx = this.currentContext;
+    if (!ctx) return;
+    const replaced = (row: number) => row >= start && row < endExclusive;
+    if ((ctx.physicalRow !== undefined && replaced(ctx.physicalRow)) ||
+        ctx.clipboardRange?.physicalRows.some(replaced)) this.close();
   }
 
   /** Update theme for runtime theme switching. */
@@ -223,6 +244,8 @@ export class ContextMenuManager {
 
     const ctx: MenuActionContext = {
       row: event.row,
+      physicalRow: event.row >= 0 ? this.engine.getDataView().getPhysicalRow(event.row) : undefined,
+      clipboardRange: this.engine.getClipboardManager()?.captureRange(event.row, event.col),
       col: event.col,
       region: event.region,
       engine: this.engine,
@@ -304,7 +327,12 @@ export class ContextMenuManager {
     s.borderRadius = '4px';
     s.boxShadow = '0 2px 8px rgba(0,0,0,0.15)';
     s.padding = '4px 0';
-    s.minWidth = '180px';
+    s.boxSizing = 'border-box';
+    s.minWidth = 'min(180px, 100%)';
+    s.maxWidth = '100%';
+    s.maxHeight = '100%';
+    s.overflow = 'auto';
+    s.overscrollBehavior = 'contain';
     s.outline = 'none';
     s.fontFamily = this.theme.fonts.cell;
     s.fontSize = `${this.theme.fonts.cellSize}px`;
@@ -642,6 +670,13 @@ export class ContextMenuManager {
     }
 
     this.setFocused(depth, next);
+    const panel = level.element;
+    const item = panel.querySelector<HTMLElement>(`[data-index="${next}"]`);
+    if (item) {
+      const bottom = item.offsetTop + item.offsetHeight;
+      if (item.offsetTop < panel.scrollTop) panel.scrollTop = item.offsetTop;
+      else if (bottom > panel.scrollTop + panel.clientHeight) panel.scrollTop = bottom - panel.clientHeight;
+    }
   }
 
   private handleOutsideClick = (e: MouseEvent): void => {

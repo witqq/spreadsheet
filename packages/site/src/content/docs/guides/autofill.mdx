@@ -64,7 +64,9 @@ Select cells containing 1, 2, 3, then drag the fill handle down to generate 4, 5
 
 ### AutofillManager
 
-Manages fill handle rendering, drag interaction, and fill execution.
+The handle follows the current visible selection. When a sheet replacement or row count update interrupts a drag, the grid discards the preview without creating an undo entry. Start a new drag on the updated sheet.
+
+If the selection moves to another source or a sort or filter changes which records the preview covers, releasing the mouse cancels the fill. A presence update that leaves the addresses unchanged preserves the drag.
 
 ### Pattern Detection Functions
 

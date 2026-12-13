@@ -4,8 +4,8 @@
 /**
  * ConditionalFormattingPlugin — SpreadsheetPlugin for conditional formatting.
  *
- * Manages rules and renders conditional backgrounds/data bars/icons
- * via a custom render layer using destination-over compositing.
+ * The engine places backgrounds and data bars below cell text.
+ * The native text renderer applies the matching color or icon alongside decorators.
  */
 
 import type { SpreadsheetPlugin, PluginAPI, ConditionalFormatRule, CellRange } from '@witqq/spreadsheet';
@@ -48,6 +48,7 @@ export class ConditionalFormattingPlugin implements SpreadsheetPlugin {
 
   private api: PluginAPI | null = null;
   private layer: ConditionalFormatLayer | null = null;
+  private removeFormatter?: () => void;
   private rules: ConditionalFormatRule[] = [];
   private requestRender: (() => void) | null = null;
 
@@ -58,24 +59,27 @@ export class ConditionalFormattingPlugin implements SpreadsheetPlugin {
     const cellStore = engine.getCellStore();
     const dataView = engine.getDataView();
 
-    this.layer = new ConditionalFormatLayer(cellStore, dataView);
-
-    // Append layer — it uses destination-over compositing to always paint behind text
-    engine.addRenderLayer(this.layer, 'content');
+    const layer = new ConditionalFormatLayer(cellStore, dataView, 'background');
+    this.layer = layer;
+    engine.addRenderLayer(layer, 'before-cell-text');
+    this.removeFormatter = engine.getCellTypeRegistry().addTextFormatter(
+      (row, col, cell) => layer.getTextFormat(row, col, cell),
+    );
 
     // Store requestRender for triggering re-renders on rule changes
     this.requestRender = () => engine.requestRender();
 
     // Apply any rules that were added before install
-    if (this.rules.length > 0) {
-      this.layer.setRules(this.rules);
-    }
+    if (this.rules.length > 0) this.syncRules();
   }
 
   destroy(): void {
     if (this.layer && this.api) {
       this.api.engine.removeRenderLayer(this.layer);
     }
+    this.removeFormatter?.();
+    this.removeFormatter = undefined;
+    this.requestRender?.();
     this.api = null;
     this.layer = null;
     this.requestRender = null;

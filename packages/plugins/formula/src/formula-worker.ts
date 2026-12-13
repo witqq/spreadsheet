@@ -27,6 +27,7 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
 
   try {
     switch (msg.type) {
+      case 'configure': engine.configure(msg.settings); break;
       case 'setCellValue':
         engine.setCellValue(msg.row, msg.col, msg.value);
         break;

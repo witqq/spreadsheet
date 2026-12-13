@@ -40,10 +40,20 @@ export class SelectionManager {
   /** Update row count (e.g., after filtering changes visible rows). */
   setRowCount(count: number): void {
     this._rowCount = count;
-    // Clamp active cell if it's now beyond the new row count
-    if (this._activeCell.row >= count && count > 0) {
-      this._activeCell = { row: count - 1, col: this._activeCell.col };
+    // The fill handle, clipboard and shift selection must use the same
+    // visible bounds as the active cell. Resizing is not a user gesture.
+    this._activeCell = { ...this._activeCell, row: this.clampRow(this._activeCell.row) };
+    this._anchorCell = { ...this._anchorCell, row: this.clampRow(this._anchorCell.row) };
+    if (!count) {
+      this._ranges = [];
+      this._type = 'cell';
+      return;
     }
+    const fullHeight = this._type === 'column' || this._type === 'all';
+    this._ranges = this._ranges.map(range => ({
+      ...range, startRow: this.clampRow(range.startRow),
+      endRow: fullHeight ? count - 1 : this.clampRow(range.endRow),
+    }));
   }
 
   get colCount(): number {
@@ -63,6 +73,19 @@ export class SelectionManager {
       activeCell: { ...this._activeCell },
       anchorCell: { ...this._anchorCell },
     };
+  }
+
+  /** Restore a selection after resolving its logical addresses in an updated view. */
+  restore(selection: Selection): void {
+    const previous = this.getSelection();
+    this._activeCell = { row: this.clampRow(selection.activeCell.row), col: this.clampCol(selection.activeCell.col) };
+    this._anchorCell = { row: this.clampRow(selection.anchorCell.row), col: this.clampCol(selection.anchorCell.col) };
+    this._ranges = selection.ranges.map(r => this.normalizeRange({
+      startRow: this.clampRow(r.startRow), endRow: this.clampRow(r.endRow),
+      startCol: this.clampCol(r.startCol), endCol: this.clampCol(r.endCol),
+    }));
+    this._type = selection.type;
+    this.notifyChange(previous);
   }
 
   /** Plain click — select a single cell. */

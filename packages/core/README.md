@@ -106,6 +106,7 @@ Full documentation is available at [spreadsheet.witqq.dev](https://spreadsheet.w
 
 - [Angular Integration](docs/frameworks/angular.md)
 - [React Integration](docs/frameworks/react.md)
+- [SwiftUI and WebKit](docs/frameworks/swiftui.md)
 - [Vue 3 Integration](docs/frameworks/vue.md)
 - [Vanilla JS / Widget](docs/frameworks/widget.md)
 

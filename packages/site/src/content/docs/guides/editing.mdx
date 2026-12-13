@@ -7,7 +7,7 @@ import { EditingDemo } from '../../../components/demos/EditingDemo';
 import editingSource from '../../../components/demos/EditingDemo.tsx?raw';
 import { Code } from '@astrojs/starlight/components';
 
-Spreadsheet uses an `InlineEditor` — a textarea overlay positioned over the active cell. Double-click a cell or press F2 to open the editor. Press Enter to commit the value, Escape to cancel, and Tab to commit and move to the next cell. Scrolling while editing auto-commits and closes the editor.
+Spreadsheet uses an `InlineEditor` — a textarea overlay positioned over the active cell. Double-click a cell or press F2 to open the editor. Press Enter to commit the value, Escape to cancel, and Tab to commit and move to the next cell. Scrolling commits and closes the editor by default. Hosted grids keep the draft open.
 
 <EditingDemo client:visible />
 
@@ -39,6 +39,14 @@ function App() {
   );
 }
 ```
+
+## Preserving input
+
+The editor opens the cell source, including formula text, even when the grid displays a calculated result or error. For conflict checks, `beforeCommit` receives the original input from when editing started. The edit event retains that opening value as `oldValue`. Undo restores the input that was actually in the cell at commit time.
+
+In a local grid, call `engine.getInlineEditor()?.setHooks({ exactText: true })` after mounting to preserve strings on commit and [paste](/guides/clipboard/). Include other hooks in the same call because `setHooks` replaces the hook object. Hosted grids already configure these hooks.
+
+If a collaborator inserts a row above an open draft, the hosted grid keeps the draft with its original row and column. The active field keeps its text selection. If you have moved to another field, such as a document title, you can keep typing there.
 
 ## Editability Priority Chain
 
@@ -122,8 +130,8 @@ type EditorCloseReason = 'enter' | 'shift-enter' | 'tab' | 'shift-tab' | 'escape
 - `tab` — User pressed Tab (commits value, moves to next cell)
 - `shift-tab` — User pressed Shift+Tab (commits value, moves to previous cell)
 - `escape` — User pressed Escape (cancels edit, restores original)
-- `blur` — Editor lost focus (commits value)
-- `scroll` — User scrolled while editing (auto-commits value)
+- `blur` — A click elsewhere in the grid commits the value. Moving focus to an external field can leave a draft open.
+- `scroll` — Scrolling commits the value unless the editor uses `keepOnScroll`.
 - `programmatic` — Closed by code via API call
 
 ## API Reference
@@ -132,9 +140,10 @@ type EditorCloseReason = 'enter' | 'shift-enter' | 'tab' | 'shift-tab' | 'escape
 
 | Method | Signature | Description |
 |---|---|---|
-| `open` | `(row: number, col: number, initialText?: string) => void` | Open editor on cell |
-| `commitAndClose` | `(reason: EditorCloseReason) => void` | Commit current value and close |
-| `cancelAndClose` | `() => void` | Discard changes and close |
+| `open` | `(row: number, col: number, initialText?: string, original?: CellValue, focus?: boolean) => void` | Open and focus the editor. Pass `false` as the last argument to restore a draft without taking keyboard focus. |
+| `commitAndClose` | `(reason: EditorCloseReason) => boolean` | Return `false` if the commit is blocked |
+| `cancelAndClose` | `(reason?: 'escape' \| 'programmatic') => void` | Discard changes and close |
+| `exactText` | `boolean` (getter) | Whether commits and clipboard operations preserve source strings |
 | `isEditing` | `boolean` (getter) | Whether editor is currently open |
 
 ## See Also

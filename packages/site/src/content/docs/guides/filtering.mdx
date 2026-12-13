@@ -16,6 +16,14 @@ Spreadsheet provides a `FilterEngine` with 14 built-in operators and AND logic w
 <Code code={filteringSource} lang="tsx" title="FilteringDemo.tsx" />
 </details>
 
+## Reopen a column filter
+
+Use the filter icon on the column or choose **Filter column** in a hosted sheet's header menu. The panel shows both bounds of a **Between** filter. Applying it unchanged preserves the original values and their types. Press Escape to discard a draft.
+
+The panel edits one comparison at a time. For a list, a group of comparisons or a multiline value, keep the current choice to preserve the saved filter. Choosing a new comparison and applying it replaces the whole column filter. **Clear** removes the filter from that column.
+
+If a new snapshot changes the filter you are editing, the panel closes. Open it again to edit the updated condition. A change to another column's filter preserves your draft.
+
 ## Supported Operators
 
 | Operator | Description |
@@ -37,49 +45,47 @@ Spreadsheet provides a `FilterEngine` with 14 built-in operators and AND logic w
 
 ## Filterable Table
 
+In a mounted React spreadsheet, use the methods on `ref.current.getInstance()` to update the visible rows and the filter panel. The first button below shows only Paper. Removing the status filter also shows Ink. Clearing the filters restores all three rows.
+
 ```tsx
-import { Spreadsheet } from '@witqq/spreadsheet-react';
+import { useRef } from 'react';
+import { Spreadsheet, type ColumnDef, type SpreadsheetRef } from '@witqq/spreadsheet-react';
 
 const columns: ColumnDef[] = [
-  { key: 'name', title: 'Name', filterable: true },
-  { key: 'status', title: 'Status', filterable: true },
-  { key: 'amount', title: 'Amount', type: 'number', filterable: true },
+  { key: 'name', title: 'Name', width: 160, filterable: true },
+  { key: 'status', title: 'Status', width: 120, filterable: true },
+  { key: 'amount', title: 'Amount', width: 120, type: 'number', filterable: true },
 ];
 
-function App() {
+const data = [
+  { name: 'Paper', status: 'Active', amount: 150 },
+  { name: 'Pens', status: 'Active', amount: 40 },
+  { name: 'Ink', status: 'Pending', amount: 210 },
+];
+
+export function FilterableTable() {
+  const ref = useRef<SpreadsheetRef>(null);
   return (
-    <Spreadsheet
-      columns={columns}
-      data={data}
-      onFilterChange={(event) => {
-        console.log('Visible rows:', event.visibleRowCount, '/', event.totalRowCount);
-      }}
-    />
+    <>
+      <button onClick={() => ref.current?.getInstance().setFilterConditions([
+        { col: 1, operator: 'equals', value: 'Active' },
+        { col: 2, operator: 'between', value: 100, valueTo: 500 },
+      ])}>Active orders from 100 to 500</button>
+      <button onClick={() => ref.current?.getInstance().removeColumnFilter(1)}>
+        Remove status filter
+      </button>
+      <button onClick={() => ref.current?.getInstance().clearFilters()}>Show all</button>
+      <Spreadsheet ref={ref} columns={columns} data={data} style={{ height: 240 }}
+        onFilterChange={event => console.log(event.visibleRowCount, event.totalRowCount)}
+      />
+    </>
   );
 }
 ```
 
 ## Programmatic Filtering
 
-```tsx
-const ref = useRef<SpreadsheetRef>(null);
-
-// Set a filter on column 1
-ref.current?.getInstance().getFilterEngine().setColumnFilter(1, [
-  { col: 1, operator: 'contains', value: 'active' },
-]);
-
-// Set a range filter
-ref.current?.getInstance().getFilterEngine().setColumnFilter(2, [
-  { col: 2, operator: 'between', value: 100, valueTo: 500 },
-]);
-
-// Remove a column filter
-ref.current?.getInstance().getFilterEngine().removeColumnFilter(1);
-
-// Clear all filters
-ref.current?.getInstance().getFilterEngine().clearFilters();
-```
+Call `engine.setColumnFilter(index, conditions)` to replace the conditions for one column. Use `engine.setFilterConditions(conditions)` to replace the full set in one update. Each condition carries a zero-based column index. To inspect one column, call `engine.getFilterEngine().getColumnFilters(index)`. The low-level filter engine manages conditions and does not refresh a mounted grid on its own.
 
 ## API Reference
 
@@ -119,12 +125,12 @@ The low-level function used by `FilterEngine` to test a single cell value:
 ```typescript
 import { evaluateCondition } from '@witqq/spreadsheet';
 
-const matches = evaluateCondition(cellValue, {
+const matches = evaluateCondition(150, {
   col: 1,
   operator: 'between',
   value: 100,
   valueTo: 500,
-}); // true | false
+}); // true
 ```
 
 ## See Also

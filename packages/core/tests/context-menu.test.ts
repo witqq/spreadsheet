@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ContextMenuManager } from '../src/context-menu/context-menu-manager';
-import type { ContextMenuItem, MenuActionContext } from '../src/context-menu/context-menu-manager';
+import type { ContextMenuItem } from '../src/context-menu/context-menu-manager';
 import { createDefaultMenuItems } from '../src/context-menu/default-items';
 import { EventBus } from '../src/events/event-bus';
+import { DataView } from '../src/dataview/data-view';
 import { lightTheme } from '../src/themes/built-in-themes';
 import type { SpreadsheetEngine } from '../src/engine/spreadsheet-engine';
 import type { GridMouseEvent } from '../src/events/event-types';
 
 function createMockEngine(): SpreadsheetEngine {
-  return {} as SpreadsheetEngine;
+  const view = new DataView({ totalRowCount: 10 });
+  return { getDataView: () => view, getClipboardManager: () => null } as SpreadsheetEngine;
 }
 
 function createTestSetup() {
@@ -333,7 +335,7 @@ describe('ContextMenuManager', () => {
       expect(action).toHaveBeenCalledTimes(1);
     });
 
-    it('should execute item action with correct context', () => {
+    it('keeps the physical row from the moment the menu opened', () => {
       const action = vi.fn();
       const item: ContextMenuItem = {
         id: 'test',
@@ -343,7 +345,9 @@ describe('ContextMenuManager', () => {
       };
 
       setup.manager.registerItem(item);
+      setup.engine.getDataView().recompute([0, 1, 2, 7]);
       setup.eventBus.emit('gridContextMenu', createGridMouseEvent('cell', 3, 5));
+      setup.engine.getDataView().reset();
 
       const menuItem = setup.container.querySelector('[data-index="0"]') as HTMLElement;
       menuItem.click();
@@ -351,6 +355,7 @@ describe('ContextMenuManager', () => {
       expect(action).toHaveBeenCalledWith(
         expect.objectContaining({
           row: 3,
+          physicalRow: 7,
           col: 5,
           region: 'cell',
           engine: setup.engine,

@@ -100,6 +100,13 @@ describe('FilterPanel', () => {
     expect(el.querySelector('button.wit-filter-clear')).not.toBeNull();
   });
 
+  it('keeps the initial text when the caller uses the default operator', () => {
+    setup.panel.open(0, undefined, 'hello');
+    expect(setup.container.querySelector<HTMLInputElement>('.wit-filter-value')!.value).toBe('hello');
+    setup.container.querySelector<HTMLButtonElement>('.wit-filter-apply')!.click();
+    expect(setup.onApply).toHaveBeenCalledWith(0, 'equals', 'hello', undefined);
+  });
+
   it('pre-fills operator and value when provided', () => {
     setup.panel.open(0, 'contains', 'hello');
 

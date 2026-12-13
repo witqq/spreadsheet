@@ -11,7 +11,13 @@ export {
 } from '../context-menu/src/index';
 export type { ContextMenuPluginState } from '../context-menu/src/index';
 export { FormulaPlugin, FORMULA_PLUGIN_NAME } from '../formula/src/index';
-export { evaluateFormula } from '../formula/src/index';
+export { evaluateFormula, FormulaError, FormulaErrorType, FormulaBudget } from '../formula/src/index';
+export type { FormulaEvaluationOptions, FormulaLimits, FormulaResult, CellValueResolver } from '../formula/src/index';
+export { formulaReferences } from '../formula/src/references';
+export { parseFormulaNumber, escapeCellText, literalCellText } from '../formula/src/tokenizer';
+export type { FormulaReference } from '../formula/src/references';
+export { FormulaComputeEngine } from '../formula/src/formula-compute-engine';
+export type { FormulaCalculationSettings, ComputeResult } from '../formula/src/formula-compute-engine';
 export {
   ConditionalFormattingPlugin,
   ConditionalFormatLayer,
@@ -21,8 +27,8 @@ export {
   evaluateComparison,
   interpolateColor,
 } from '../conditional-format/src/index';
-export { ExcelPlugin, EXCEL_PLUGIN_NAME } from '../excel/src/index';
-export type { ExcelImportResult, ExcelExportOptions } from '../excel/src/index';
+export { ExcelPlugin, EXCEL_PLUGIN_NAME, readExcelSheet } from '../excel/src/index';
+export type { ExcelImportResult, ExcelExportOptions, ExcelSheet } from '../excel/src/index';
 export {
   CollaborationPlugin,
   transform as otTransform,
@@ -50,6 +56,13 @@ export {
   PROGRESSIVE_LOADER_PLUGIN_NAME,
 } from '../progressive-loader/src/index';
 export type { ProgressiveLoaderConfig } from '../progressive-loader/src/index';
+export { HostedSpreadsheet } from './hosted/hosted-spreadsheet';
+export { rebaseFormulaReferences } from './hosted/formula-rebase';
+export type { FormulaRebaseEdit } from './hosted/formula-rebase';
+export type {
+  HostedSpreadsheetOptions, HostedSpreadsheetUpdate, SpreadsheetAddress, SpreadsheetColumn, SpreadsheetCommand, SpreadsheetDraft,
+  SpreadsheetPresence, SpreadsheetRange, SpreadsheetRow, SpreadsheetSelection, SpreadsheetSnapshot, SpreadsheetViewSettings,
+} from './hosted/types';
 export {
   DecoratorsPlugin,
   DECORATORS_PLUGIN_NAME,

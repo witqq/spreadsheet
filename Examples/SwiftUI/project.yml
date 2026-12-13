@@ -1,0 +1,48 @@
+name: SpreadsheetExample
+options:
+  deploymentTarget:
+    iOS: "16.0"
+packages:
+  WitSpreadsheet:
+    path: ../..
+settings:
+  base:
+    GENERATE_INFOPLIST_FILE: YES
+    SWIFT_VERSION: "5.0"
+targets:
+  SpreadsheetExample:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.witqq.SpreadsheetExample
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+    dependencies:
+      - package: WitSpreadsheet
+  SpreadsheetExampleUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.witqq.SpreadsheetExampleUITests
+    dependencies:
+      - target: SpreadsheetExample
+  EmbeddedTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: SpreadsheetExample
+      - package: WitSpreadsheet
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.witqq.SpreadsheetExampleTests
+schemes:
+  SpreadsheetExample:
+    build:
+      targets:
+        SpreadsheetExample: all
+    test:
+      targets: [EmbeddedTests, SpreadsheetExampleUITests]

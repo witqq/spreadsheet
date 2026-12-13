@@ -86,9 +86,9 @@ External dependencies are isolated in the `@witqq/spreadsheet-plugins` package (
 - **EventTranslator** — Converts DOM mouse/touch/keyboard events into cell addresses via hit-testing. Identifies regions: cell, header, row-number, corner.
 - **SelectionManager** — Tracks active cell, anchor cell, and selection ranges. Handles click, Shift+click, Ctrl+click, row select, column select, and select-all.
 - **KeyboardNavigator** — Arrow keys, Tab, Enter, Home/End, PageUp/Down, Ctrl+Home/End, Shift+Arrow for range extension.
-- **InlineEditor** — Textarea overlay positioned over the active cell. Opens on double-click or F2. Enter commits, Escape cancels. Scrolling the table commits the edit.
-- **CommandManager** — Undo/redo stack with a 100-step limit. Commands: `CellEditCommand`, `BatchCellEditCommand`, column/row resize.
-- **ClipboardManager** — Ctrl+C/X/V. Writes TSV and HTML table formats. Reads TSV for Excel/Google Sheets interop.
+- **InlineEditor** — Textarea overlay positioned over the active cell. Opens on double-click or F2. Enter commits, Escape cancels. Hosted grids keep drafts open on scroll.
+- **CommandManager** — Maintains undo and redo stacks. A hosted grid can hold an edit until its writer responds.
+- **ClipboardManager** — Handles keyboard and menu actions. Keyboard paste prefers HTML tables and falls back to tab-separated text. The menu uses plain text. Both follow the editor's exact text setting.
 - **ColumnResizeManager / RowResizeManager** — Drag borders in headers or row numbers to resize. Undoable.
 - **ContextMenuManager** — DOM overlay for right-click menus. Keyboard navigation. Extensible item registration.
 

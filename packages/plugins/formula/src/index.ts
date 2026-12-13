@@ -48,10 +48,13 @@ export { FormulaComputeEngine } from './formula-compute-engine';
 export type { ComputeResult, WorkerRequest, WorkerResponse } from './formula-compute-engine';
 export { FormulaWorkerBridge } from './formula-worker-bridge';
 
-import { tokenize } from './tokenizer';
+import { formulaBody, tokenize } from './tokenizer';
 import { parse } from './parser';
 import { evaluate } from './evaluator';
 import { FormulaError, FormulaErrorType, type FormulaResult, type CellValueResolver } from './types';
+import { FormulaBudget, type FormulaEvaluationOptions } from './budget';
+export { FormulaBudget };
+export type { FormulaEvaluationOptions, FormulaLimits } from './budget';
 
 /**
  * Evaluate a formula string. If it starts with '=', strips it.
@@ -60,18 +63,23 @@ import { FormulaError, FormulaErrorType, type FormulaResult, type CellValueResol
 export function evaluateFormula(
   formula: string,
   resolver: CellValueResolver,
+  options: FormulaEvaluationOptions = {},
 ): FormulaResult {
   if (!formula || typeof formula !== 'string') {
     return new FormulaError(FormulaErrorType.VALUE, 'Empty formula');
   }
 
   // Strip leading '='
-  const expr = formula.startsWith('=') ? formula.slice(1) : formula;
+  const expr = formulaBody(formula);
   if (expr.trim() === '') {
     return new FormulaError(FormulaErrorType.VALUE, 'Empty expression');
   }
 
-  const tokens = tokenize(expr);
-  const ast = parse(tokens);
-  return evaluate(ast, resolver);
+  try {
+    const budget = options.budget ?? new FormulaBudget();
+    const ast = parse(tokenize(expr, budget,options.numericReferences === 'arithmetic'), budget);
+    return evaluate(ast, resolver, { ...options, budget });
+  } catch (error) {
+    return error instanceof FormulaError ? error : new FormulaError(FormulaErrorType.VALUE, String(error));
+  }
 }

@@ -4,6 +4,7 @@
 import type { CellStore } from '../model/cell-store';
 import type { CellValue } from '../types/interfaces';
 import type { Command } from './command';
+import { BatchCellEditCommand } from './batch-cell-edit-command';
 
 /**
  * Command for editing a single cell value.
@@ -11,15 +12,17 @@ import type { Command } from './command';
  */
 export class CellEditCommand implements Command {
   readonly description: string;
+  private readonly change: BatchCellEditCommand;
 
   constructor(
-    private readonly cellStore: CellStore,
-    private readonly row: number,
-    private readonly col: number,
-    private readonly oldValue: CellValue,
-    private readonly newValue: CellValue,
+    cellStore: CellStore,
+    row: number,
+    col: number,
+    oldValue: CellValue,
+    newValue: CellValue,
   ) {
     this.description = `Edit cell (${row}, ${col})`;
+    this.change = new BatchCellEditCommand(cellStore,[{row,col,oldValue,newValue}]);
   }
 
   get affectedCells(): ReadonlyArray<{
@@ -28,14 +31,14 @@ export class CellEditCommand implements Command {
     oldValue: CellValue;
     newValue: CellValue;
   }> {
-    return [{ row: this.row, col: this.col, oldValue: this.oldValue, newValue: this.newValue }];
+    return this.change.affectedCells;
   }
 
   execute(): void {
-    this.cellStore.setValue(this.row, this.col, this.newValue);
+    this.change.execute();
   }
 
   undo(): void {
-    this.cellStore.setValue(this.row, this.col, this.oldValue);
+    this.change.undo();
   }
 }

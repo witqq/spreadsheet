@@ -135,7 +135,7 @@ export { TextMeasureCache } from './renderer/text-measure-cache';
 export type { RenderMode } from './renderer/render-layer';
 
 // Data Model
-export { CellStore } from './model/cell-store';
+export { CellStore, cellInput, literalCellText } from './model/cell-store';
 export { RowStore } from './model/row-store';
 export { ColStore } from './model/col-store';
 export { StylePool } from './model/style-pool';
@@ -178,7 +178,7 @@ export { RowGroupToggleLayer } from './renderer/layers/row-group-toggle-layer';
 
 // Editing
 export { InlineEditor } from './editing/inline-editor';
-export type { InlineEditorConfig, EditorCloseReason } from './editing/inline-editor';
+export type { InlineEditorConfig, EditorCloseReason, InlineEditorHooks, InlineInput } from './editing/inline-editor';
 export { DatePickerOverlay } from './editing/date-picker-overlay';
 export type { DatePickerConfig } from './editing/date-picker-overlay';
 export { DatePickerEditor } from './editing/date-picker-editor';

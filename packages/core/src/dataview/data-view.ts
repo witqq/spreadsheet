@@ -64,6 +64,21 @@ export class DataView {
     this._visibleRowCount = physicalIndices.length;
   }
 
+  /** Compare a visible span with its physical rows at the start of a gesture.
+   * Recomputing replaces the mapping, so the common unchanged case is constant time. */
+  captureRowOrder(): (first: number, last: number) => boolean {
+    const mapping = this._mapping;
+    const count = this._visibleRowCount;
+    return (first, last) => {
+      if (first < 0 || last >= count || last >= this._visibleRowCount) return false;
+      if (mapping === this._mapping) return true;
+      for (let row = first; row <= last; row++) {
+        if ((mapping ? mapping[row] : row) !== this.getPhysicalRow(row)) return false;
+      }
+      return true;
+    };
+  }
+
   /** Reset to passthrough (identity mapping). */
   reset(): void {
     this._mapping = null;

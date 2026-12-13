@@ -22,6 +22,7 @@ import type { ColumnDef, CellType, CellValue } from '../types/interfaces';
 import type { RowGroupManager } from '../grouping/row-group-manager';
 import type { CellTypeRegistry } from '../types/cell-type-registry';
 import type { HitZonePadding } from '../types/cell-type-registry';
+import { headerIndicators } from '../renderer/header-indicators';
 
 /** Resolve per-side padding from a HitZonePadding value. */
 function resolvePadding(p: HitZonePadding | undefined): {
@@ -53,6 +54,7 @@ function hitTestZone(
 }
 
 export interface EventTranslatorConfig {
+  getHeaderState?: (index: number) => { sorted: boolean; filtered: boolean };
   /** Scroll container element to attach listeners to. */
   scrollContainer: HTMLElement;
   /** Layout engine for coordinate-to-cell hit-testing. */
@@ -76,6 +78,7 @@ export interface EventTranslatorConfig {
 }
 
 export class EventTranslator {
+  private readonly getHeaderState: EventTranslatorConfig['getHeaderState'];
   private readonly scrollContainer: HTMLElement;
   private readonly layoutEngine: LayoutEngine;
   private readonly scrollManager: ScrollManager;
@@ -98,6 +101,7 @@ export class EventTranslator {
   private lastTapTime = 0;
   private lastTapX = 0;
   private lastTapY = 0;
+  private nativeContextMenuShown = false;
 
   private static readonly TAP_THRESHOLD = 10;
   private static readonly TAP_MAX_DURATION = 300;
@@ -105,6 +109,7 @@ export class EventTranslator {
   private static readonly DOUBLE_TAP_DISTANCE = 20;
 
   constructor(config: EventTranslatorConfig) {
+    this.getHeaderState = config.getHeaderState;
     this.scrollContainer = config.scrollContainer;
     this.layoutEngine = config.layoutEngine;
     this.scrollManager = config.scrollManager;
@@ -211,10 +216,13 @@ export class EventTranslator {
       const colW = this.layoutEngine.getColumnWidth(col);
       const localX = contentX - colX;
       // Icon zone: rightmost 28px of cell (sort icon right, filter icon left)
-      const iconZoneStart = colW - 28;
+      const state = this.getHeaderState?.(col);
+      const definition = this.columns.filter(column => !column.hidden)[col];
+      const icons = headerIndicators(colW, !!definition?.compactHeader, !!state?.sorted, !!state?.filtered);
+      const iconZoneStart = colW - icons.total;
 
       if (localX >= iconZoneStart) {
-        const midPoint = iconZoneStart + 14;
+        const midPoint = iconZoneStart + icons.filterWidth;
         if (localX >= midPoint) {
           return { region: 'header-sort-icon', row: -1, col };
         } else {
@@ -394,6 +402,7 @@ export class EventTranslator {
     this.eventBus.emit('gridMouseDown', gridEvent);
 
     // Focus the scroll container for keyboard events
+    if (e.defaultPrevented) return;
     this.scrollContainer.focus();
 
     // Dispatch public cellClick for cell-region clicks
@@ -440,6 +449,7 @@ export class EventTranslator {
   };
 
   private handleContextMenu = (e: MouseEvent): void => {
+    this.nativeContextMenuShown = true;
     const gridEvent = this.translateMouseEvent(e);
     e.preventDefault();
     this.eventBus.emit('gridContextMenu', gridEvent);
@@ -448,7 +458,11 @@ export class EventTranslator {
   // --- Touch event handlers ---
 
   private handleTouchStart = (e: TouchEvent): void => {
-    if (e.touches.length !== 1) return;
+    this.nativeContextMenuShown = false;
+    if (e.touches.length !== 1) {
+      this.isTouchScrolling = true;
+      return;
+    }
     const touch = e.touches[0];
     this.touchStartX = touch.clientX;
     this.touchStartY = touch.clientY;
@@ -470,7 +484,11 @@ export class EventTranslator {
     if (this.isTouchScrolling) return;
 
     const elapsed = Date.now() - this.touchStartTime;
-    if (elapsed > EventTranslator.TAP_MAX_DURATION) return;
+    const longPress = elapsed >= 550;
+    if (elapsed > EventTranslator.TAP_MAX_DURATION) {
+      const editing = e.target instanceof Element && e.target.closest('input, textarea, [contenteditable=true]');
+      if (!longPress || this.nativeContextMenuShown || editing) return;
+    }
 
     const rect = this.scrollContainer.getBoundingClientRect();
     const offsetX = this.touchStartX - rect.left;
@@ -484,11 +502,12 @@ export class EventTranslator {
       Math.abs(this.touchStartY - this.lastTapY) < EventTranslator.DOUBLE_TAP_DISTANCE;
 
     // Create synthetic MouseEvent for downstream compatibility
-    const syntheticEvent = new MouseEvent(isDoubleTap ? 'dblclick' : 'mousedown', {
+    const syntheticEvent = new MouseEvent(longPress ? 'contextmenu' : isDoubleTap ? 'dblclick' : 'mousedown', {
       clientX: this.touchStartX,
       clientY: this.touchStartY,
-      button: 0,
+      button: longPress ? 2 : 0,
       bubbles: true,
+      cancelable: true,
     });
     Object.defineProperty(syntheticEvent, 'offsetX', { value: offsetX });
     Object.defineProperty(syntheticEvent, 'offsetY', { value: offsetY });
@@ -501,18 +520,22 @@ export class EventTranslator {
       ctrlKey: false,
     };
 
-    if (isDoubleTap) {
+    if (longPress) {
+      this.lastTapTime = 0;
+      this.eventBus.emit('gridContextMenu', gridEvent);
+    } else if (isDoubleTap) {
       if (gridEvent.region === 'cell' && gridEvent.row >= 0 && gridEvent.col >= 0) {
         this.emitCellDoubleClick(gridEvent);
       }
       this.lastTapTime = 0;
     } else {
       this.eventBus.emit('gridMouseDown', gridEvent);
+      if (syntheticEvent.defaultPrevented) { e.preventDefault(); return; }
       this.eventBus.emit('gridMouseUp', gridEvent);
       this.scrollContainer.focus();
 
       if (gridEvent.region === 'cell' && gridEvent.row >= 0 && gridEvent.col >= 0) {
-        this.emitCellClick(gridEvent);
+        this.emitCellClick(gridEvent, 'touch');
       }
 
       this.lastTapTime = now;
@@ -524,13 +547,14 @@ export class EventTranslator {
     e.preventDefault();
   };
 
-  private emitCellClick(gridEvent: GridMouseEvent): void {
+  private emitCellClick(gridEvent: GridMouseEvent, inputType: 'mouse'|'touch' = 'mouse'): void {
     const visibleCols = this.columns.filter((c) => !c.hidden);
     const column = visibleCols[gridEvent.col];
     if (!column) return;
 
     const cellData = this.cellStore.get(this.dataView.getPhysicalRow(gridEvent.row), gridEvent.col);
     this.eventBus.emit('cellClick', {
+      inputType,
       row: gridEvent.row,
       col: gridEvent.col,
       value: cellData?.value ?? null,

@@ -42,7 +42,7 @@ type EventHandler = (...args: unknown[]) => void;
  * - **TreeExpander** (left): expand/collapse toggle with indentation
  * - **SortIcon** (right): sort direction indicator
  * - **ProgressBar** (underlay): percentage bar behind cell text
- * - **Link** (overlay): clickable URL icon
+ * - **Link** (right): clickable URL icon
  * - **Image** (left): thumbnail using ImageManager
  * - **Spinner** (overlay, animated): loading spinner
  */
