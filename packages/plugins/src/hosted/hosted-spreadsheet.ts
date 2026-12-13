@@ -614,7 +614,6 @@ export class HostedSpreadsheet {
       }
       this.settledDuringLoad.clear();
       grid.getScrollContainer()!.inert = false;
-      grid.getScrollContainer()!.setAttribute('aria-rowcount', String(snapshot.rows.length));
       this.installFormulas();
       this.applyView();
       if (this.restoring) this.restoreInteraction(this.restoring);

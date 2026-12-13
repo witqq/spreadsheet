@@ -28,7 +28,8 @@ export interface AutofillManagerConfig {
   dirtyTracker: DirtyTracker;
   renderScheduler: RenderScheduler;
   container: HTMLElement;
-  rowCount: number;
+  /** @deprecated The selection manager supplies the current visible row count. */
+  rowCount?: number;
   colCount: number;
   mergeManager?: MergeManager;
   /** Returns true when the cell at (visual row, col) is editable. */
@@ -56,7 +57,6 @@ export class AutofillManager {
   private readonly eventBus: EventBus;
   private readonly dirtyTracker: DirtyTracker;
   private readonly renderScheduler: RenderScheduler;
-  private readonly rowCount: number;
   private readonly colCount: number;
   private readonly mergeManager?: MergeManager;
   private readonly isCellEditable?: (row: number, col: number) => boolean;
@@ -78,7 +78,6 @@ export class AutofillManager {
     this.eventBus = config.eventBus;
     this.dirtyTracker = config.dirtyTracker;
     this.renderScheduler = config.renderScheduler;
-    this.rowCount = config.rowCount;
     this.colCount = config.colCount;
     this.mergeManager = config.mergeManager;
     this.isCellEditable = config.isCellEditable;
@@ -97,6 +96,14 @@ export class AutofillManager {
       this.scrollContainer = null;
     }
     this.cleanupDrag();
+  }
+
+  /** Discard a pending fill when its source or target rows are replaced. */
+  cancelDrag(): void {
+    if (!this.dragging) return;
+    this.cleanupDrag();
+    this.dirtyTracker.markDirty('full');
+    this.renderScheduler.requestRender();
   }
 
   get isDragging(): boolean {
@@ -118,11 +125,11 @@ export class AutofillManager {
    */
   getHandlePosition(): { x: number; y: number } | null {
     const sel = this.selectionManager.getSelection();
-    if (sel.ranges.length === 0) return null;
+    if (!this.selectionManager.rowCount || sel.ranges.length === 0) return null;
 
     const range = sel.ranges[sel.ranges.length - 1];
     const endCol = Math.min(range.endCol, this.colCount - 1);
-    const endRow = Math.min(range.endRow, this.rowCount - 1);
+    const endRow = Math.min(range.endRow, this.selectionManager.rowCount - 1);
 
     const scrollX = this.scrollManager.scrollX;
     const scrollY = this.scrollManager.scrollY;
@@ -287,7 +294,7 @@ export class AutofillManager {
           range: {
             startRow: source.endRow + 1,
             startCol: source.startCol,
-            endRow: Math.min(targetRow, this.rowCount - 1),
+            endRow: Math.min(targetRow, this.selectionManager.rowCount - 1),
             endCol: source.endCol,
           },
           direction: 'down',

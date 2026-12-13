@@ -39,7 +39,7 @@ Reads the selected worksheet, replaces the grid's cells and merged regions, and 
 
 Finish or cancel any active cell edit before loading a workbook. If an editor is open when the file has been read, the import rejects and leaves the draft and the current sheet intact. Retry after closing the editor. A successful replacement starts with empty undo and redo stacks and a clean list of changed cells.
 
-Local formulas retain their source and cached result when imported with `ExcelPlugin` alone. Install `FormulaPlugin` to recalculate the sheet on import and update dependent values as you edit. Await `importExcel` before reading the results or exporting again. The import waits for the configured calculation worker.
+Local formulas retain their source and cached result when imported with `ExcelPlugin` alone. Install `FormulaPlugin` to recalculate the sheet on import and update dependent values as you edit. Await `importExcel` before reading the results or exporting again. While the calculation worker runs, the grid pauses input and rejects another replacement. Wait for the import to finish before making programmatic changes. Active filters and sort rules use the recalculated values when the import completes.
 
 Text that starts with `=` stays text, including a cached result from another worksheet. For example, the cell value and the string in the exported workbook are both `=A1+2`. The editor shows `'=A1+2` so the value can be pasted or restored without evaluating it. An original apostrophe before the equals sign appears twice in the editor. This works with `ExcelPlugin` alone.
 
@@ -52,7 +52,7 @@ interface ExcelImportResult {
 ```
 
 Features:
-- Auto-detects column types from cell data (string, number, date, boolean)
+- Detects text, numbers and booleans. Excel dates remain numeric serial values. For example, `46105.125` stores day `46105` and a fraction of a day corresponding to 03:00. The importer does not convert it to a JavaScript `Date`.
 - Preserves column widths from the Excel file
 - Handles merged regions
 

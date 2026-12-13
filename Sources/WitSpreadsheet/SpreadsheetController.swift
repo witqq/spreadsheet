@@ -40,6 +40,7 @@ public final class SpreadsheetController: NSObject, ObservableObject {
     private var token = ""
     private var documentURL: URL?
     private var editable = false
+    private var hasSelection = false
     private var projection: (id: UUID, task: Task<Void, Error>)?
 
     public init(onCommand: @escaping (SpreadsheetCommand, UUID) async throws -> Void) {
@@ -57,7 +58,7 @@ public final class SpreadsheetController: NSObject, ObservableObject {
     public func mount(in webView: WKWebView, slotID: String, snapshot: SpreadsheetSnapshot,
                       editable: Bool, configuration: SpreadsheetConfiguration = .init(),
                       presence: [SpreadsheetPresence] = []) async throws {
-        if self.webView != nil { await unmount() }
+        if !token.isEmpty { await unmount() }
         let url = webView.url
         guard url == nil || url?.isFileURL == true || url?.absoluteString == "about:blank"
         else { throw SpreadsheetBridgeError.untrustedDocument }
@@ -149,9 +150,11 @@ public final class SpreadsheetController: NSObject, ObservableObject {
 
     /// Flush before removing a document when the caller must await durable acknowledgement.
     public func unmount() async {
-        guard let view = webView else { return }
+        guard !token.isEmpty else { return }
+        let view = webView
         let key = token
         disconnect()
+        guard let view else { return }
         _ = try? await Self.call(view, token: key, action: "destroy", arguments: [:])
     }
 
@@ -168,6 +171,12 @@ public final class SpreadsheetController: NSObject, ObservableObject {
         handler = nil
         webView = nil
         editable = false
+        // The channel is already closed, so its final JS callback cannot
+        // cross it. End only this session's selection before awaiting cleanup.
+        if hasSelection {
+            hasSelection = false
+            onSelectionChange?(nil)
+        }
     }
 
     private func invoke(_ action: String, _ arguments: [String: Any] = [:]) async throws -> Any? {
@@ -226,7 +235,10 @@ public final class SpreadsheetController: NSObject, ObservableObject {
             let draft = try Self.decode(SpreadsheetDraft.self, body)
             onDraftChange?(draft)
             onDetachedDraft?(draft)
-        case "onSelectionChange": onSelectionChange?(try Self.decodeOptional(SpreadsheetSelection.self, body))
+        case "onSelectionChange":
+            let selection = try Self.decodeOptional(SpreadsheetSelection.self, body)
+            hasSelection = selection != nil
+            onSelectionChange?(selection)
         case "conflict": onConflict?(try Self.decode(SpreadsheetDraft.self, body))
         case "onLink": if let url = body as? String { onLink?(url) }
         case "ready": onReady?()

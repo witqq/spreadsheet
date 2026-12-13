@@ -47,6 +47,8 @@ The Swift writer forwards the snapshot's calculation limits to the shared scanne
 
 Forward the selection from `onSelectionChange` to peers through the separate `presence` argument. Copy `SpreadsheetSelection.ranges` into `SpreadsheetPresence` when supplied. Each `SpreadsheetRange` selects every listed column in every listed row. Both lists must be nonempty. This keeps gaps visible when peers use different filters. Endpoints alone describe a single rectangle. Remove the cursor when the selection is `nil`.
 
+When you unmount the controller or replace its session, `onSelectionChange` receives a final `nil` if a selection was active. Clear only that session’s cursor. Other controllers on the same page keep their selections.
+
 ```swift
 import WitSpreadsheet
 

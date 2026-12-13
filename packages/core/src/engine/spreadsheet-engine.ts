@@ -636,7 +636,6 @@ export class SpreadsheetEngine {
       dirtyTracker: this.dirtyTracker,
       renderScheduler: this.renderScheduler,
       container,
-      rowCount,
       colCount: visibleCols.length,
       mergeManager: this.mergeManager,
       isCellEditable: (row: number, col: number) => this.isCellEditable(row, col),
@@ -841,6 +840,8 @@ export class SpreadsheetEngine {
       return;
     }
 
+    if (!this.dataView.visibleRowCount) return;
+
     // F2 opens editor on active cell
     if (event.key === 'F2') {
       event.originalEvent.preventDefault();
@@ -963,10 +964,12 @@ export class SpreadsheetEngine {
    * CellData.readOnly > ColumnDef.editable > config.editable.
    */
   isCellEditable(row: number, col: number): boolean {
+    if (!Number.isInteger(row) || row < 0 || row >= this.dataView.visibleRowCount) return false;
     const globalEditable = this.config.editable ?? false;
     const visibleCols = this.config.columns.filter((c) => !c.hidden);
     const column = visibleCols[col];
-    const columnEditable = column?.editable ?? globalEditable;
+    if (!column) return false;
+    const columnEditable = column.editable ?? globalEditable;
 
     const physRow = this.dataView.getPhysicalRow(row);
     const cellData = this.cellStore.get(physRow, col);
@@ -2444,8 +2447,10 @@ export class SpreadsheetEngine {
   /** Update row count across all subsystems. */
   setRowCount(count: number): void {
     // Row commands and full data replacements may reuse physical indices, even at equal size.
+    this.autofillManager?.cancelDrag();
     this.contextMenuManager?.invalidateRows();
     this.dataView.setTotalRowCount(count);
+    this.ariaManager?.setRowCount(count);
     this.sortEngine.setTotalRowCount(count);
     this.filterEngine.setTotalRowCount(count);
     this.selectionManager?.setRowCount(count);
@@ -2460,7 +2465,12 @@ export class SpreadsheetEngine {
         this.layoutEngine.totalHeight,
       );
     }
-    // Recompute sort/filter mapping if active
+    this.refreshDataView();
+  }
+
+  /** Re-evaluate the current row mapping after a bulk value change, without
+   * emitting user filter or sort gestures. */
+  refreshDataView(): void {
     if (this.sortEngine.sortColumns.length > 0 || this.filterEngine.getFilteredColumns().size > 0) {
       this.applyFilterAndSortToDataView();
     }

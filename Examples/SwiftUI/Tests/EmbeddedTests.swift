@@ -275,10 +275,32 @@ import WitSpreadsheet
         _ = try await first.flush()
         guard case .replaceTable(let imported) = deliveries.last?.0 else { return XCTFail("Missing XLSX replacement") }
         XCTAssertEqual(imported.rows.map(\.cells),source.rows.map(\.cells))
+        var addresses = [String?]()
+        var neighbor: SpreadsheetSelection?
+        first.onSelectionChange = { addresses.append($0?.rowId) }
+        second.onSelectionChange = { neighbor = $0 }
+        try await first.selectCell(a)
+        try await second.selectCell(.init(rowId:"other",columnId:"b"))
+        _ = try await first.flush()
+        _ = try await second.flush()
+        XCTAssertEqual(addresses.last ?? nil,"r")
+        let count = addresses.count
+        await first.unmount(from:view)
         await first.unmount()
+        XCTAssertEqual(addresses.count,count+1)
+        XCTAssertNil(addresses.last ?? nil)
+        XCTAssertEqual(neighbor?.rowId,"other")
+        try await first.mount(in:view,slotID:"first",snapshot:source,editable:true)
+        try await first.selectCell(.init(rowId:"other",columnId:"a"))
+        _ = try await first.flush()
+        await first.unmount(from:WKWebView())
+        XCTAssertEqual(addresses.last ?? nil,"other")
+        await first.unmount()
+        XCTAssertNil(addresses.last ?? nil)
         let secondData = try await second.exportExcel()
         XCTAssertGreaterThan(secondData.count,100)
         await second.unmount()
+        XCTAssertNil(neighbor)
         withExtendedLifetime(delegate) {}
     }
 }

@@ -51,12 +51,13 @@ function App() {
 
 ## Keyboard Support
 
-All features are accessible via keyboard:
+When a filter hides every row, typing and F2 leave the sheet unchanged. Clear or adjust the filter to edit a visible cell. The grid reports the total row count through `aria-rowcount` even when no rows match.
 
 | Shortcut | Action |
 |---|---|
 | Arrow keys | Navigate cells |
-| Enter / F2 | Start editing |
+| F2 | Open the active editable cell |
+| Enter / Shift+Enter | Move down / up in the grid |
 | Escape | Cancel editing / close menu |
 | Tab | Move to next cell |
 | Ctrl+A | Select all |
@@ -71,4 +72,5 @@ All features are accessible via keyboard:
 |---|---|---|
 | `announce` | `(message: string) => void` | Push message to aria-live region |
 | `attach` | `() => void` | Attach ARIA attributes to the configured container |
+| `setRowCount` | `(count: number) => void` | Update the full row count. The engine calls this when the sheet size changes. |
 | `detach` | `() => void` | Remove ARIA attributes |

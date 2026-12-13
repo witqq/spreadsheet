@@ -75,6 +75,7 @@ export class ExcelPlugin implements SpreadsheetPlugin {
   readonly version = '1.0.0';
 
   private api: PluginAPI | null = null;
+  private calculatingImport = false;
 
   install(api: PluginAPI): void {
     this.api = api;
@@ -93,6 +94,8 @@ export class ExcelPlugin implements SpreadsheetPlugin {
   async importExcel(buffer: ArrayBuffer, sheetIndex = 0): Promise<ExcelImportResult> {
     const engine = this.getEngine();
     const { sheetName, columns, rowCount, cells, merges } = await readExcelSheet(buffer, sheetIndex);
+    if (this.api?.engine !== engine) throw new Error('The spreadsheet was closed during import');
+    if (this.calculatingImport) throw new Error('Wait for the current Excel import to finish');
     // An editor may have opened while the file was being read.
     if (engine.isEditing) throw new Error('Finish or cancel the current cell edit before importing Excel');
     const store = engine.getCellStore();
@@ -114,7 +117,27 @@ export class ExcelPlugin implements SpreadsheetPlugin {
     engine.getChangeTracker().captureBaseline();
     engine.setRowCount(rowCount);
     const calculator = engine.getPlugin(FORMULA_PLUGIN_NAME) as FormulaPlugin | undefined;
-    await calculator?.recalculate();
+    if (calculator) {
+      // The calculator needs the imported bounds. Once its results replace
+      // the workbook cache, the visible rows must reflect those values too.
+      const calculation = calculator.recalculate();
+      if (calculation) {
+        // A visible row can move when the worker replaces cached values.
+        // As with progressive loading, keep input off the intermediate grid.
+        const grid = engine.getScrollContainer();
+        const wasInert = grid?.inert;
+        this.calculatingImport = true;
+        if (grid) grid.inert = true;
+        try {
+          await calculation;
+          if (this.api?.engine !== engine) throw new Error('The spreadsheet was closed during import');
+          engine.refreshDataView();
+        } finally {
+          this.calculatingImport = false;
+          if (grid) grid.inert = wasInert ?? false;
+        }
+      } else engine.refreshDataView();
+    }
     engine.requestRender();
     return { sheetName, columns, rowCount };
   }

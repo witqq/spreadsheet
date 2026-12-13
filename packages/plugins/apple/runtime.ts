@@ -21,6 +21,7 @@ function mount(token: string, slot: HTMLElement, state: State) {
     return request;
   };
   let draft: SpreadsheetDraft|null = null;
+  let disposing = false;
   let forceCommit = false;
   function style(config: Configuration) {
     return {theme:hooks.theme ?? (config.appearance==='dark'?darkTheme:lightTheme),locale:hooks.locale ?? (config.locale==='ru'?ruLocale:enLocale)};
@@ -49,6 +50,9 @@ function mount(token: string, slot: HTMLElement, state: State) {
       if (name==='onDraftOpen'||name==='onDraftChange'||name==='onDetachedDraft') draft=args[0];
       if (name==='onDraftClose'||name==='onDraftCancel') draft=null;
       (hooks[name] as Function|undefined)?.(...args);
+      // Local page hooks still receive teardown. Swift has invalidated the
+      // token and cleared its selection before asking for destruction.
+      if (disposing) return;
       const body = name==='onPending'?{command:args[0],id:args[1]}:
         name==='onCommandError'?{message:String(args[0]),command:args[1],id:args[2]}:args[0] ?? null;
       track(post(name,body));
@@ -93,7 +97,7 @@ function mount(token: string, slot: HTMLElement, state: State) {
           for(let i=0;i<bytes.length;i+=8192)chunks.push(String.fromCharCode(...bytes.subarray(i,i+8192)));
           return btoa(chunks.join(''));
         }
-        case 'destroy':sessions.delete(token);sheet.destroy();return true;
+        case 'destroy':disposing=true;sessions.delete(token);sheet.destroy();return true;
         default:throw new Error('Unknown spreadsheet operation');
       }
     },

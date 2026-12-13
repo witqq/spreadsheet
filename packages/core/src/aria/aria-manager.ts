@@ -39,7 +39,7 @@ export class AriaManager {
   private readonly cellStore: CellStore;
   private readonly dataView: DataView;
   private readonly columns: ColumnDef[];
-  private readonly rowCount: number;
+  private rowCount: number;
   private liveRegion: HTMLElement | null = null;
   private locale: ResolvedLocale | null = null;
 
@@ -51,6 +51,12 @@ export class AriaManager {
     this.dataView = config.dataView;
     this.columns = config.columns;
     this.rowCount = config.rowCount;
+  }
+
+  /** Report the whole sheet, independently of filtering and virtualization. */
+  setRowCount(count: number): void {
+    this.rowCount = count;
+    if (this.liveRegion) this.scrollContainer.setAttribute('aria-rowcount', String(count));
   }
 
   /** Set locale for accessibility announcements. */

@@ -468,13 +468,15 @@ interface AutofillManagerConfig {
   dirtyTracker: DirtyTracker;
   renderScheduler: RenderScheduler;
   container: HTMLElement;
-  rowCount: number;
+  /** @deprecated Use selectionManager.rowCount for the current visible row count. */
+  rowCount?: number;
   colCount: number;
   mergeManager?: MergeManager;
+  isCellEditable?: (row: number, col: number) => boolean;
 }
 ```
 
-Dependencies for drag-to-fill handle, pattern detection, and merge-aware autofill.
+The selection manager supplies the current visible row count, including changes after filtering or replacing a sheet. Existing callers can still pass `rowCount`. When reading a configuration, use `selectionManager.rowCount` because the legacy field can be absent.
 
 ### ColumnResizeManagerConfig
 
