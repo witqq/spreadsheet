@@ -10,7 +10,7 @@ import { parseCellKey } from '../../formula/src/dependency-graph';
 import { parseFormulaNumber } from '../../formula/src/tokenizer';
 import { ProgressiveLoaderPlugin } from '../../progressive-loader/src/index';
 import { RemoteCursorLayer } from '../collaboration/cursor-layer';
-import { checkPresentation, columnWidth, prepareSnapshot } from './prepare-snapshot';
+import { checkPresentation, columnWidth, prepareDecorators, prepareSnapshot } from './prepare-snapshot';
 import { viewChange, type ViewChange } from './view-change';
 import type {
   HostedSpreadsheetOptions,
@@ -521,6 +521,12 @@ export class HostedSpreadsheet {
       : confirmed ?? (update.snapshot && JSON.stringify(this.view) !== JSON.stringify(view)
           ? prepareSnapshot(snapshot,this.options.resolveImage)
           : update.snapshot && this.localRows.size ? this.prepared : undefined);
+    // A host can revoke or replace image URLs without changing the document.
+    // Reuse the validated row and column indices when the snapshot is unchanged.
+    const decorators = update.snapshot && (!prepared || prepared === this.prepared) &&
+      view.decorators?.some(item => item.imageUrl)
+      ? prepareDecorators(view,this.rowIndices,this.columnIndices,this.options.resolveImage)
+      : undefined;
     // All document and configuration inputs have been prepared. Start the visible update here.
     this.options.editable = editable;
     if (!editable) {
@@ -536,7 +542,9 @@ export class HostedSpreadsheet {
       this.acceptedView = undefined;
       this.settledDuringLoad.clear();
     }
+    if (decorators) this.prepared.decorators = decorators;
     if (prepared) this.renderSnapshot(snapshot,prepared,view,replaced);
+    if (!this.loading && (prepared || decorators)) this.refreshImages();
     if (width !== undefined) this.setDefaultColumnWidth(width);
     if ('theme' in update && update.theme !== this.options.theme) {
       this.options.theme = update.theme;
@@ -1097,6 +1105,18 @@ export class HostedSpreadsheet {
       });
     }
     return result;
+  }
+
+  private refreshImages(): void {
+    const store = this.grid.getCellStore();
+    let changed = false;
+    for (const {row,col,metadata} of this.prepared.decorators) {
+      const imageUrl = metadata.imageUrl;
+      if (store.get(row,col)?.metadata?.imageUrl === imageUrl) continue;
+      store.setMetadata(row,col,{imageUrl});
+      changed = true;
+    }
+    if (changed) this.grid.requestRender();
   }
 
   private applyView(): void {

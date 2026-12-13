@@ -181,7 +181,15 @@ export function prepareSnapshot(snapshot: SpreadsheetSnapshot, resolveImage?: Ho
     group.push({...condition,col});
     filters.set(col,group);
   }
-  const decorators = (view.decorators ?? []).flatMap(({rowId,columnId,expanded,link,imageUrl,...metadata}) => {
+  const decorators = prepareDecorators(view, rows, columns, resolveImage);
+  return {rows,columns,widths,limits,errors,rules,sort,filters,decorators};
+}
+
+export function prepareDecorators(
+  view: NonNullable<SpreadsheetSnapshot['view']>, rows: ReadonlyMap<string,number>,
+  columns: ReadonlyMap<string,number>, resolveImage?: HostedSpreadsheetOptions['resolveImage'],
+) {
+  return (view.decorators ?? []).flatMap(({rowId,columnId,expanded,link,imageUrl,...metadata}) => {
     const {progress,treeLevel,sortDirection} = metadata;
     if (typeof rowId !== 'string' || typeof columnId !== 'string' || !optionalBoolean(expanded) ||
         !optionalString(imageUrl) || !optionalNumber(progress) || !optionalNumber(treeLevel) ||
@@ -194,5 +202,4 @@ export function prepareSnapshot(snapshot: SpreadsheetSnapshot, resolveImage?: Ho
     return [{row,col,metadata:{...metadata,treeExpanded:expanded,
       link:link && {url:link.url,label:link.title},imageUrl:imageUrl && resolveImage?.(imageUrl)}}];
   });
-  return {rows,columns,widths,limits,errors,rules,sort,filters,decorators};
 }

@@ -46,6 +46,53 @@ for (const mode of ['sort','filter'] as const) {
   });
 }
 
+for (const mode of ['new source','pending edit'] as const) {
+  test(`an in-flight fill checks the final addresses with a ${mode}`,async ({page})=>{
+    await openGrid(page);
+    const snapshot=await page.evaluateHandle(()=>{
+      const snapshot={
+        columns:[{id:'a',title:'A'},{id:'b',title:'B'}],
+        rows:[{id:'first',cells:['1','7']},{id:'second',cells:['3','8']},{id:'third',cells:['2','9']}],
+        view:{filters:[{columnId:'a',operator:'lessThan' as const,value:3}]},
+      };
+      window.sheet.applySnapshot(snapshot);
+      return snapshot;
+    });
+    const grid=page.getByRole('grid');
+    if(mode==='pending edit') {
+      await page.evaluate(()=>{window.deliveries=[];});
+      await grid.dblclick({position:{x:235,y:47}});
+      await page.locator('textarea').fill('12');
+      await page.locator('textarea').press('Enter');
+      await expect.poll(()=>page.evaluate(()=>window.deliveries?.length)).toBe(1);
+    }
+    const box=(await grid.boundingBox())!;
+    await page.mouse.click(box.x+85,box.y+47);
+    await page.mouse.move(box.x+178,box.y+60);
+    await page.mouse.down();
+    await page.mouse.move(box.x+110,box.y+74);
+    if(mode==='new source') {
+      await page.evaluate(()=>window.sheet.selectCell({rowId:'first',columnId:'b'}));
+    } else {
+      await page.evaluate(snapshot=>window.sheet.applyProjection({snapshot,
+        presence:[{clientId:'p',name:'Anna',color:'#5859ac',rowId:'first',columnId:'a'}]}),snapshot);
+    }
+    await page.mouse.up();
+    const rows=await page.evaluate(()=>[0,1,2].map(r=>[0,1].map(c=>
+      Number(window.sheet.engine.getCellStore().get(r,c)?.value))));
+    if(mode==='new source') {
+      expect(rows).toEqual([[1,7],[3,8],[2,9]]);
+      expect(await page.evaluate(()=>window.commands)).toEqual([]);
+    } else {
+      expect(rows).toEqual([[1,12],[3,8],[1,9]]);
+      await page.evaluate(()=>window.deliveries![0].accept());
+      await expect.poll(()=>page.evaluate(()=>window.commands.at(-1))).toEqual({
+        type:'setCells',edits:[{rowId:'third',columnId:'a',value:'1'}],
+      });
+    }
+  });
+}
+
 test('presence follows actual row, sheet and disjoint selections across different filters',async ({page})=>{
   await openGrid(page);
   const result=await page.evaluate(async ()=>{
@@ -492,3 +539,49 @@ test('host-owned grid retains an active draft by ID, calculates, and round-trips
     saved: { type: 'setCells', edits: [{ rowId: '6', columnId: 'a', value: '001' }] },
   });
 });
+
+for (const mode of ['sort','filter','presence'] as const) {
+  test(`an in-flight fill respects a ${mode} update`,async ({page})=>{
+    await openGrid(page);
+    await page.evaluate(()=>{
+      window.sheet.applySnapshot({
+        columns:[{id:'a',title:'A'}],
+        rows:[{id:'first',cells:['1']},{id:'second',cells:['3']},{id:'third',cells:['2']}],
+      });
+    });
+    const grid=page.getByRole('grid');
+    const box=(await grid.boundingBox())!;
+    async function drag() {
+      await page.mouse.click(box.x+85,box.y+47);
+      await page.mouse.move(box.x+178,box.y+60);
+      await page.mouse.down();
+      await page.mouse.move(box.x+110,box.y+74);
+    }
+    await drag();
+    await page.evaluate(mode=>{
+      if(mode==='presence') window.sheet.setPresence([{clientId:'p',name:'Anna',color:'#5859ac',rowId:'first',columnId:'a'}]);
+      else window.sheet.applySnapshot({
+        columns:[{id:'a',title:'A'}],
+        rows:[{id:'first',cells:['1']},{id:'second',cells:['3']},{id:'third',cells:['2']}],
+        view:mode==='sort'?{sort:[{columnId:'a',direction:'asc'}]}:
+          {filters:[{columnId:'a',operator:'lessThan',value:3}]},
+      });
+    },mode);
+    await page.mouse.up();
+    const state=()=>page.evaluate(()=>{
+      const grid=window.sheet.engine;
+      return {commands:window.commands,undo:grid.getCommandManager().canUndo(),
+        rows:[0,1,2].map(r=>Number(grid.getCellStore().get(r,0)?.value))};
+    });
+    if(mode!=='presence') {
+      expect(await state()).toEqual({commands:[],undo:false,rows:[1,3,2]});
+      await drag();
+      await page.mouse.up();
+    }
+    const result=await state();
+    expect(result.commands).toEqual([{type:'setCells',edits:[
+      {rowId:mode==='presence'?'second':'third',columnId:'a',value:'1'},
+    ]}]);
+    expect(result.rows).toEqual(mode==='presence'?[1,1,2]:[1,3,1]);
+  });
+}

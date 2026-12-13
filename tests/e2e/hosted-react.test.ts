@@ -4,9 +4,9 @@ import { resolve } from 'node:path';
 
 test.use({hasTouch:true});
 
-async function openClient(page: import('@playwright/test').Page) {
+async function openClient(page: import('@playwright/test').Page, fixture='hosted-react') {
   const result = await build({configFile:false,logLevel:'silent',define:{'process.env.NODE_ENV':'"production"'},
-    build:{write:false,lib:{entry:resolve('tests/e2e/fixtures/hosted-react.tsx'),formats:['iife'],name:'Consumer'},
+    build:{write:false,lib:{entry:resolve('tests/e2e/fixtures/'+fixture+'.tsx'),formats:['iife'],name:'Consumer'},
       rolldownOptions:{output:{codeSplitting:false}}}});
   const outputs = Array.isArray(result) ? result : [result];
   const bundle = outputs.flatMap(r => 'output' in r ? r.output : []).find(c => c.type === 'chunk');
@@ -80,3 +80,42 @@ test('the official React hosted entry keeps the editor and sends the current cal
   await page.getByText('Close',{exact:true}).click();
   await expect(grid).toHaveCount(0);
 });
+
+for (const policy of ['remove','deny','replace'] as const) {
+  test(`React applies image permission ${policy} before the decorated row is visible`,async ({page})=>{
+    const requests:string[]=[];
+    await page.route('https://images.test/**',async route=>{
+      requests.push(route.request().url());
+      await route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>'});
+    });
+    const grid=await openClient(page,'image-policy');
+    await grid.dblclick({position:{x:85,y:47}});
+    const editor=page.locator('textarea');
+    await editor.fill('426');
+    const element=await editor.elementHandle();
+    await editor.evaluate(input=>(input as HTMLTextAreaElement).setSelectionRange(1,2));
+    const failed=await page.evaluate(()=>window.imagePolicy('throw',true));
+    expect(failed.error).toContain('Rejected image policy');
+    expect(failed.neighbor).toBe('item');
+    expect(failed.url).toBe('https://images.test/allow/photo');
+    const result=await page.evaluate(policy=>window.imagePolicy(policy,policy==='deny'),policy);
+    expect(result.same).toBe(true);
+    expect(result.neighbor).toBe(policy==='deny'?'changed':'item');
+    expect(result.url).toBe(policy==='replace'?'https://images.test/replace/photo':undefined);
+    await expect(editor).toHaveValue('426');
+    expect(await element!.evaluate(e=>{
+      const input=e as HTMLTextAreaElement;
+      return [e===document.activeElement,input.selectionStart,input.selectionEnd];
+    })).toEqual([true,1,2]);
+    if (policy==='replace') await grid.screenshot({path:test.info().outputPath('image-policy-draft.png')});
+    expect(requests).toEqual([]);
+    await editor.press('Escape');
+    await grid.evaluate(e=>{e.scrollTop=e.scrollHeight;});
+    await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    if(policy!=='replace') {
+      expect(requests).toEqual([]);
+      await page.evaluate(()=>window.imagePolicy('replace'));
+    }
+    await expect.poll(()=>requests).toEqual(['https://images.test/replace/photo']);
+  });
+}

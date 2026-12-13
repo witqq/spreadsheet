@@ -64,7 +64,7 @@ export class AutofillManager {
   private scrollContainer: HTMLElement | null = null;
 
   // Drag state
-  private dragging = false;
+  private drag: { source: CellRange; sameRows: (first: number, last: number) => boolean } | null = null;
   private fillRange: CellRange | null = null;
   private fillDirection: FillDirection | null = null;
 
@@ -100,14 +100,14 @@ export class AutofillManager {
 
   /** Discard a pending fill when its source or target rows are replaced. */
   cancelDrag(): void {
-    if (!this.dragging) return;
+    if (!this.drag) return;
     this.cleanupDrag();
     this.dirtyTracker.markDirty('full');
     this.renderScheduler.requestRender();
   }
 
   get isDragging(): boolean {
-    return this.dragging;
+    return this.drag !== null;
   }
 
   /** The current fill preview range (used by FillHandleLayer for rendering). */
@@ -160,12 +160,13 @@ export class AutofillManager {
     e.stopImmediatePropagation();
     e.preventDefault();
 
-    this.dragging = true;
+    const source = this.getSourceRange();
+    this.drag = { source, sameRows: this.dataView.captureRowOrder() };
     this.fillRange = null;
     this.fillDirection = null;
 
     this.eventBus.emit('autofillStart', {
-      sourceRange: this.getSourceRange(),
+      sourceRange: { ...source },
     });
 
     document.addEventListener('mousemove', this.handleDragMove);
@@ -173,7 +174,7 @@ export class AutofillManager {
   };
 
   private handleMouseHover = (e: MouseEvent): void => {
-    if (this.dragging || !this.scrollContainer) return;
+    if (this.drag || !this.scrollContainer) return;
     const onHandle = this.isOnHandle(e.offsetX, e.offsetY);
     if (onHandle) {
       this.scrollContainer.style.cursor = 'crosshair';
@@ -182,9 +183,20 @@ export class AutofillManager {
     }
   };
 
-  private handleDragMove = (e: MouseEvent): void => {
-    if (!this.dragging || !this.scrollContainer) return;
+  private validSource(): boolean {
+    if (!this.drag) return false;
+    const { source, sameRows } = this.drag;
+    const current = this.getSourceRange();
+    const target = this.fillRange ?? source;
+    return source.startRow === current.startRow && source.endRow === current.endRow &&
+      source.startCol === current.startCol && source.endCol === current.endCol &&
+      sameRows(Math.min(source.startRow, target.startRow), Math.max(source.endRow, target.endRow));
+  }
 
+  private handleDragMove = (e: MouseEvent): void => {
+    if (!this.drag || !this.scrollContainer) return;
+
+    if (!this.validSource()) return this.cancelDrag();
     const rect = this.scrollContainer.getBoundingClientRect();
     const offsetX = e.clientX - rect.left;
     const offsetY = e.clientY - rect.top;
@@ -211,9 +223,10 @@ export class AutofillManager {
   };
 
   private handleDragEnd = (): void => {
-    if (!this.dragging) return;
+    if (!this.drag) return;
+    if (!this.validSource()) return this.cancelDrag();
 
-    const sourceRange = this.getSourceRange();
+    const sourceRange = this.drag.source;
     const fillRange = this.fillRange;
     const fillDirection = this.fillDirection;
 
@@ -446,7 +459,7 @@ export class AutofillManager {
   }
 
   private cleanupDrag(): void {
-    this.dragging = false;
+    this.drag = null;
     this.fillRange = null;
     this.fillDirection = null;
     document.removeEventListener('mousemove', this.handleDragMove);

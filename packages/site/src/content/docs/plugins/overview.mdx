@@ -163,6 +163,8 @@ For multi-cell and disjoint selections, `ranges` takes precedence over the optio
 
 View settings support sort keys, column widths, a contains filter, general engine filters, conditional-format rules and decorators. An explicit `filters` list takes precedence over `filter`. The application allows image URLs through `resolveImage` and receives link actions through `onLink`.
 
+Return an approved URL from `resolveImage`, or return `undefined` to block the image. When the policy changes, apply the current snapshot again. In React, render the hosted component with the updated callback or omit it to disable images. The grid updates the cell metadata before offscreen images become visible. This prevents new requests to revoked URLs. It does not erase the browser cache.
+
 Formula references use source row order. The application updates raw A1 formulas in its confirmed documents when inserting or moving rows. Hosted Excel import uses the first sheet and its first row as headers. Hosted documents carry values, supported formulas and column widths. External workbook references use cached values. Merged cells, macros and workbook-wide settings fall outside this snapshot format.
 
 ## Custom Plugin Example
