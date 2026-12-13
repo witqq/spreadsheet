@@ -528,7 +528,17 @@ export class SpreadsheetEngine {
       scrollManager: this.scrollManager,
       theme,
       onApply: (col, operator, value, valueTo) => {
-        this.setColumnFilter(col, [{ col, operator, value, valueTo }]);
+        const previous = this.filterEngine.getColumnFilters(col);
+        const prior = previous.length === 1 && previous[0].operator === operator ? previous[0] : undefined;
+        // A text field must not coerce the unchanged bound of a typed range.
+        const next: FilterCondition = { col, operator };
+        if (operator !== 'isEmpty' && operator !== 'isNotEmpty') {
+          next.value = prior && String(prior.value ?? '') === value ? prior.value : value;
+          if (operator === 'between') {
+            next.valueTo = prior && String(prior.valueTo ?? '') === (valueTo ?? '') ? prior.valueTo : valueTo;
+          }
+        }
+        this.setColumnFilter(col, [next]);
       },
       onClear: (col) => {
         this.removeColumnFilter(col);
@@ -767,10 +777,7 @@ export class SpreadsheetEngine {
     } else if (region === 'header-sort-icon' && col >= 0) {
       this.handleHeaderSort(col, event.shiftKey);
     } else if (region === 'header-filter-icon' && col >= 0) {
-      const existing = this.filterEngine.getColumnFilters(col);
-      const currentOp = existing?.[0]?.operator;
-      const currentVal = existing?.[0]?.value != null ? String(existing[0].value) : undefined;
-      this.filterPanel?.open(col, currentOp, currentVal);
+      this.openFilterPanel(col);
     } else if (region === 'header' && col >= 0) {
       // Plain header click: no sort, no selection (icons handle actions)
     } else if (region === 'corner') {
@@ -1936,25 +1943,37 @@ export class SpreadsheetEngine {
 
   /** Set filter conditions for a column. Replaces any existing conditions. */
   setColumnFilter(col: number, conditions: FilterCondition[]): void {
-    this.filterEngine.setColumnFilter(col, conditions);
-    this.applyFilterAndSortToDataView();
-    this.emitFilterChange();
-    this.dirtyTracker?.markDirty('full');
-    this.renderScheduler?.requestRender();
+    this.updateFilters(() => this.filterEngine.setColumnFilter(col, conditions));
+  }
+
+  /** Apply one complete filter configuration without exposing intermediate states. */
+  setFilterConditions(conditions: FilterCondition[]): void {
+    this.updateFilters(() => this.filterEngine.setConditions(conditions));
   }
 
   /** Remove filter from a specific column. */
   removeColumnFilter(col: number): void {
-    this.filterEngine.removeColumnFilter(col);
-    this.applyFilterAndSortToDataView();
-    this.emitFilterChange();
-    this.dirtyTracker?.markDirty('full');
-    this.renderScheduler?.requestRender();
+    this.updateFilters(() => this.filterEngine.removeColumnFilter(col));
   }
 
   /** Clear all filters. */
   clearFilters(): void {
-    this.filterEngine.clearFilters();
+    this.updateFilters(() => this.filterEngine.clearFilters());
+  }
+
+  private updateFilters(change: () => void): void {
+    const column = this.filterPanel?.currentCol ?? -1;
+    const before = column < 0 ? undefined : this.filterEngine.getColumnFilters(column);
+    change();
+    if (before) {
+      // Only a replacement of the condition being edited invalidates its draft.
+      const after = this.filterEngine.getColumnFilters(column);
+      if (before.length !== after.length || before.some((a,i) => {
+        const b = after[i];
+        return a.operator !== b.operator || a.value !== b.value || a.valueTo !== b.valueTo ||
+          a.values?.length !== b.values?.length || a.values?.some((value,j) => value !== b.values?.[j]);
+      })) this.filterPanel?.close();
+    }
     this.applyFilterAndSortToDataView();
     this.emitFilterChange();
     this.dirtyTracker?.markDirty('full');
@@ -1973,10 +1992,7 @@ export class SpreadsheetEngine {
 
   /** Open the filter panel for a column. */
   openFilterPanel(col: number): void {
-    const existing = this.filterEngine.getColumnFilters(col);
-    const currentOp = existing?.[0]?.operator;
-    const currentVal = existing?.[0]?.value != null ? String(existing[0].value) : undefined;
-    this.filterPanel?.open(col, currentOp, currentVal);
+    this.filterPanel?.open(col, this.filterEngine.getColumnFilters(col));
   }
 
   /** Close the filter panel if open. */

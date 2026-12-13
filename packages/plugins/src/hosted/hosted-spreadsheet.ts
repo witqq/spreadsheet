@@ -839,7 +839,6 @@ export class HostedSpreadsheet {
           });
       }
       this.grid.removePlugin('conditional-format');
-      this.grid.clearFilters();
       this.applyView();
       if (interaction) this.restoreInteraction(interaction);
       this.renderPresence(this.cursors);
@@ -1127,7 +1126,10 @@ export class HostedSpreadsheet {
     for (const {row,col,metadata} of this.prepared.decorators)
       grid.getCellStore().setMetadata(row,col,metadata);
     grid.sortBy(this.prepared.sort);
-    for (const [col,conditions] of this.prepared.filters) grid.setColumnFilter(col,conditions);
+    // Do not announce a filter reset when mounting a sheet with only a sort.
+    if (this.prepared.filters.size || grid.getFilterEngine().conditions.length) {
+      grid.setFilterConditions([...this.prepared.filters.values()].flat());
+    }
   }
 
   selectCell(address: SpreadsheetAddress): void {

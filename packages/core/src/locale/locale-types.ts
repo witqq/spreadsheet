@@ -75,6 +75,9 @@ export interface SpreadsheetLocale {
     greaterOrEqual?: string;
     lessOrEqual?: string;
     between?: string;
+    currentFilter?: string;
+    oneOf?: string;
+    noneOf?: string;
     isEmpty?: string;
     isNotEmpty?: string;
     valuePlaceholder?: string;

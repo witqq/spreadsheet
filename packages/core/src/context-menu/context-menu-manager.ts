@@ -327,7 +327,12 @@ export class ContextMenuManager {
     s.borderRadius = '4px';
     s.boxShadow = '0 2px 8px rgba(0,0,0,0.15)';
     s.padding = '4px 0';
-    s.minWidth = '180px';
+    s.boxSizing = 'border-box';
+    s.minWidth = 'min(180px, 100%)';
+    s.maxWidth = '100%';
+    s.maxHeight = '100%';
+    s.overflow = 'auto';
+    s.overscrollBehavior = 'contain';
     s.outline = 'none';
     s.fontFamily = this.theme.fonts.cell;
     s.fontSize = `${this.theme.fonts.cellSize}px`;
@@ -665,6 +670,13 @@ export class ContextMenuManager {
     }
 
     this.setFocused(depth, next);
+    const panel = level.element;
+    const item = panel.querySelector<HTMLElement>(`[data-index="${next}"]`);
+    if (item) {
+      const bottom = item.offsetTop + item.offsetHeight;
+      if (item.offsetTop < panel.scrollTop) panel.scrollTop = item.offsetTop;
+      else if (bottom > panel.scrollTop + panel.clientHeight) panel.scrollTop = bottom - panel.clientHeight;
+    }
   }
 
   private handleOutsideClick = (e: MouseEvent): void => {

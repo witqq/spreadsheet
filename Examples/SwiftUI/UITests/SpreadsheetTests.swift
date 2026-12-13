@@ -30,6 +30,30 @@ final class SpreadsheetTests: XCTestCase {
         XCTAssertEqual(grid.textViews.firstMatch.value as? String,"1500")
     }
 
+    func testEmbeddedColumnMenuScrollsToTheLastCommand() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--fresh"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Ready"].waitForExistence(timeout: 12))
+        let grid = app.webViews.firstMatch
+        let origin = grid.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: 85, dy: 16)).press(forDuration: 0.8)
+        XCTAssertTrue(app.staticTexts["Filter column"].waitForExistence(timeout: 5), app.debugDescription)
+        let delete = app.staticTexts["Delete Column"]
+        origin.withOffset(CGVector(dx: 150, dy: grid.frame.height - 20))
+            .press(forDuration: 0.1, thenDragTo: origin.withOffset(CGVector(dx: 150, dy: 16)))
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            delete.isHittable && grid.frame.contains(delete.frame)
+        }, object: nil)], timeout: 5), .completed, app.debugDescription)
+        capture("compact-column-menu")
+        delete.tap()
+        XCTAssertTrue(app.staticTexts["Writes 1"].waitForExistence(timeout: 5), app.debugDescription)
+        origin.withOffset(CGVector(dx: 85, dy: 47)).tap()
+        let editor = grid.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue((editor.value as? String)?.contains("#REF!") == true, String(describing: editor.value))
+    }
+
     private func capture(_ name: String) {
         let artifact = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         artifact.name = name

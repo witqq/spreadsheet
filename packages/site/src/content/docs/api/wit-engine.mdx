@@ -108,6 +108,7 @@ See [Per-Cell Styling](/guides/styling/) for `CellStyle` properties, borders, al
 | Method | Signature | Description |
 |---|---|---|
 | `setColumnFilter` | `(col, conditions) => void` | Set filter on column |
+| `setFilterConditions` | `(conditions: FilterCondition[]) => void` | Replace all columns’ filters in one update. Each condition includes its column index. |
 | `removeColumnFilter` | `(col) => void` | Remove filter from column |
 | `clearFilters` | `() => void` | Remove all filters |
 | `getFilteredRowCount` | `() => number` | Number of visible rows after filtering |
