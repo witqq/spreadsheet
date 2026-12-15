@@ -685,16 +685,18 @@ export class HostedSpreadsheet {
   private captureInteraction(): Interaction {
     const editor = this.grid.getInlineEditor();
     const address = editor?.isEditing && this.draftAddress;
-    const active = document.activeElement;
-    const caret = address && active instanceof HTMLTextAreaElement && this.container.contains(active)
-      ? { start:active.selectionStart, end:active.selectionEnd, direction:active.selectionDirection } : undefined;
+    const active = this.container.ownerDocument.activeElement;
+    const menuFocused = this.grid.getContextMenuManager()?.hasFocus ?? false;
+    const focused = menuFocused || this.container.contains(active);
+    const caret = address && focused && (menuFocused || active instanceof HTMLTextAreaElement)
+      ? editor.draftSelection : undefined;
     const scroll = this.grid.getScrollManager();
     return {
       ...this.captureSelection(),
       caret,
       draft: address ? { ...address, value: editor!.draftText ?? '',originalValue:sourceText(editor!.input!.originalValue) } : undefined,
       scroll: { x: scroll?.scrollX ?? 0, y: scroll?.scrollY ?? 0 },
-      focused: this.container.contains(document.activeElement),
+      focused,
     };
   }
 
@@ -736,8 +738,9 @@ export class HostedSpreadsheet {
     const { grid } = this;
     // A draft can stay open while the user types elsewhere. A progressive
     // reload may also have yielded focus to another control since capture.
-    const active = document.activeElement;
-    const restoreFocus = state.focused && (!active || active === document.body || active === grid.getScrollContainer());
+    const doc = this.container.ownerDocument;
+    const active = doc.activeElement;
+    const restoreFocus = state.focused && (!active || active === doc.body || active === grid.getScrollContainer());
     this.restoreSelection(state);
     const scroll = grid.getScrollManager();
     if (scroll && (scroll.scrollX !== state.scroll.x || scroll.scrollY !== state.scroll.y)) {
@@ -751,7 +754,7 @@ export class HostedSpreadsheet {
         this.draftAddress = {rowId:draft.rowId,columnId:draft.columnId};
         if (!editor?.isEditing) {
           editor?.open(pos?.row ?? 0,pos?.col ?? 0,draft.value,draft.originalValue,restoreFocus && !!state.caret);
-          const field = document.activeElement;
+          const field = doc.activeElement;
           if (state.caret && field instanceof HTMLTextAreaElement && this.container.contains(field)) {
             field.setSelectionRange(state.caret.start,state.caret.end,state.caret.direction);
           }

@@ -52,6 +52,7 @@ export interface ContextMenuManagerConfig {
 }
 
 interface MenuLevel {
+  parentItem?: ContextMenuItem;
   element: HTMLDivElement;
   unmount: () => void;
   items: ContextMenuItem[];
@@ -128,11 +129,25 @@ export class ContextMenuManager {
   /** Register a menu item. */
   registerItem(item: ContextMenuItem): void {
     this.items.set(item.id, item);
+    this.reconcileMenu();
   }
 
   /** Unregister a menu item by id. */
   unregisterItem(id: string): void {
     this.items.delete(id);
+    this.reconcileMenu();
+  }
+
+  private reconcileMenu(): void {
+    const root = this.menuStack[0];
+    if (!root) return;
+    const current = (item: ContextMenuItem) => this.items.get(item.id) === item;
+    if (root.focusedIndex >= 0 ? !current(root.items[root.focusedIndex]) : !root.items.some(current)) {
+      if (this.hasFocus) this.returnToGrid();
+      else this.close();
+      return;
+    }
+    this.refreshAvailability();
   }
 
   /** Get all registered items. */
@@ -143,6 +158,12 @@ export class ContextMenuManager {
   /** Whether the context menu is currently open. */
   get isOpen(): boolean {
     return this.menuStack.length > 0;
+  }
+
+  /** Focus may belong to a floating menu outside the grid's DOM subtree. */
+  get hasFocus(): boolean {
+    const active = this.container.ownerDocument.activeElement;
+    return this.menuStack.some(level => level.element.contains(active));
   }
 
   /** Asynchronous menu actions can outlive the menu that started them. */
@@ -168,12 +189,9 @@ export class ContextMenuManager {
   /** Update locale for runtime locale switching. Replaces default items with new locale strings. */
   setLocale(locale: ResolvedLocale): void {
     // Remove old default items and re-register with new locale
-    for (const id of DEFAULT_MENU_ITEM_IDS) {
-      this.items.delete(id);
-    }
-    for (const item of createDefaultMenuItems(locale)) {
-      this.items.set(item.id, item);
-    }
+    for (const id of DEFAULT_MENU_ITEM_IDS) this.items.delete(id);
+    for (const item of createDefaultMenuItems(locale)) this.items.set(item.id, item);
+    this.reconcileMenu();
   }
 
   /**
@@ -184,16 +202,13 @@ export class ContextMenuManager {
    * entire custom items registry in one operation.
    */
   setItems(items: ReadonlyArray<ContextMenuItem>): void {
-    // Remove all non-default items
+    // Only the final registry matters. An unchanged command must never
+    // disappear between the removal and insertion phases of this update.
     for (const id of this.items.keys()) {
-      if (!DEFAULT_MENU_ITEM_IDS.has(id)) {
-        this.items.delete(id);
-      }
+      if (!DEFAULT_MENU_ITEM_IDS.has(id)) this.items.delete(id);
     }
-    // Register new custom items
-    for (const item of items) {
-      this.items.set(item.id, item);
-    }
+    for (const item of items) this.items.set(item.id, item);
+    this.reconcileMenu();
   }
 
   /** Close the menu if open. */
@@ -226,34 +241,10 @@ export class ContextMenuManager {
     }
   }
 
-  /** Check if an item has at least one visible child (recursive). */
-  private hasVisibleChildren(item: ContextMenuItem, ctx: MenuActionContext): boolean {
-    if (!item.submenu || item.submenu.length === 0) return false;
-    for (const child of item.submenu) {
-      if (child.isVisible && !child.isVisible(ctx)) continue;
-      if (child.submenu && child.submenu.length > 0) {
-        if (this.hasVisibleChildren(child, ctx)) return true;
-      } else {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /** Filter items for display — applies context, visibility, and empty submenu checks. */
-  private filterItems(
-    items: Iterable<ContextMenuItem>,
-    ctx: MenuActionContext,
-    menuContext?: MenuContext,
-  ): ContextMenuItem[] {
-    const result: ContextMenuItem[] = [];
-    for (const item of items) {
-      if (menuContext && !item.contexts.includes(menuContext)) continue;
-      if (item.isVisible && !item.isVisible(ctx)) continue;
-      if (item.submenu && item.submenu.length > 0 && !this.hasVisibleChildren(item, ctx)) continue;
-      result.push(item);
-    }
-    return result;
+  private visible(item: ContextMenuItem, ctx: MenuActionContext): boolean {
+    const scope = this.regionToMenuContext(ctx.region);
+    return !!scope && item.contexts.includes(scope) && (item.isVisible?.(ctx) ?? true) &&
+      (!item.submenu?.length || item.submenu.some(child => this.visible(child, ctx)));
   }
 
   private handleContextMenu = (event: GridMouseEvent): void => {
@@ -274,7 +265,7 @@ export class ContextMenuManager {
     };
     this.currentContext = ctx;
 
-    const visibleItems = this.filterItems(this.items.values(), ctx, menuContext);
+    const visibleItems = Array.from(this.items.values()).filter(item => this.visible(item, ctx));
     if (visibleItems.length === 0) return;
 
     const rootElement = this.buildMenuPanel(visibleItems, ctx, 0);
@@ -416,22 +407,16 @@ export class ContextMenuManager {
       row.appendChild(shortcutSpan);
     }
 
-    if (!disabled) {
-      row.addEventListener('mouseenter', () => {
-        this.handleItemMouseEnter(depth, index, hasSubmenu);
-      });
-      row.addEventListener('mouseleave', () => {
-        this.handleItemMouseLeave(depth, index, hasSubmenu);
-      });
-      row.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (hasSubmenu) {
-          this.openSubmenu(depth, index);
-        } else {
-          this.executeItem(depth, index);
-        }
-      });
-    }
+    row.addEventListener('mouseenter', () => {
+      if (this.canUse(depth, item)) this.handleItemMouseEnter(depth, index, hasSubmenu);
+    });
+    row.addEventListener('mouseleave', () => {
+      if (hasSubmenu && this.menuStack[depth]?.focusedIndex === index) this.scheduleClose(depth + 1);
+    });
+    row.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.executeItem(depth, index);
+    });
 
     return row;
   }
@@ -459,17 +444,56 @@ export class ContextMenuManager {
     }
   }
 
-  private handleItemMouseLeave(depth: number, _index: number, hasSubmenu: boolean): void {
-    if (hasSubmenu) {
-      if (this.submenuOpenTimer !== null) {
-        clearTimeout(this.submenuOpenTimer);
-        this.submenuOpenTimer = null;
+  private scheduleClose(depth: number): void {
+    // Leaving both a row and its panel can fire two mouseleave events.
+    // There must only be one close operation for the next panel to cancel.
+    this.clearTimers();
+    this.submenuCloseTimer = setTimeout(() => {
+      this.submenuCloseTimer = null;
+      this.closeSubmenusFrom(depth);
+    }, SUBMENU_CLOSE_DELAY);
+  }
+
+  // Conditions can change while the menu is open. Refresh the same rows
+  // for mouse and keyboard interaction, preserving neighboring positions.
+  private refreshAvailability(): Set<ContextMenuItem> {
+    const enabled = new Set<ContextMenuItem>();
+    const ctx = this.currentContext;
+    if (!ctx) return enabled;
+    for (const [depth, level] of this.menuStack.entries()) {
+      if (level.parentItem && !enabled.has(level.parentItem)) {
+        this.closeSubmenusFrom(depth);
+        break;
       }
-      this.submenuCloseTimer = setTimeout(() => {
-        this.submenuCloseTimer = null;
-        this.closeSubmenusFrom(depth + 1);
-      }, SUBMENU_CLOSE_DELAY);
+      let hasVisibleRow = false;
+      level.items.forEach((item, index) => {
+        const registered = depth !== 0 || this.items.get(item.id) === item;
+        const visible = registered && this.visible(item, ctx);
+        if (visible) hasVisibleRow = true;
+        const available = visible && !item.isDisabled?.(ctx);
+        if (available) enabled.add(item);
+        else if (index === level.focusedIndex) this.setFocused(depth, -1);
+        const row = level.element.querySelector<HTMLElement>(`[data-index="${index}"]`);
+        if (!row) return;
+        row.inert = !registered;
+        row.style.visibility = registered && !visible ? 'hidden' : '';
+        row.style.opacity = available ? '1' : '0.4';
+        row.style.cursor = available ? 'pointer' : 'default';
+      });
+      // A replacement may be visible in the registry but absent from the
+      // open panel. Leave its parent ready to open the current choices.
+      if (!hasVisibleRow) {
+        if (depth > 0) this.closeSubmenusFrom(depth);
+        else if (this.hasFocus) this.returnToGrid();
+        else this.close();
+        break;
+      }
     }
+    return enabled;
+  }
+
+  private canUse(depth: number, item: ContextMenuItem): boolean {
+    return this.refreshAvailability().has(item) && !!this.menuStack[depth]?.items.includes(item);
   }
 
   private openSubmenu(parentDepth: number, itemIndex: number): void {
@@ -480,12 +504,12 @@ export class ContextMenuManager {
     if (!parentLevel) return;
 
     const parentItem = parentLevel.items[itemIndex];
-    if (!parentItem?.submenu || parentItem.submenu.length === 0) return;
+    if (!parentItem?.submenu?.length || !this.canUse(parentDepth, parentItem)) return;
 
     // If a submenu is already open at this depth+1, close it first
     this.closeSubmenusFrom(parentDepth + 1);
 
-    const visibleChildren = this.filterItems(parentItem.submenu, this.currentContext);
+    const visibleChildren = parentItem.submenu.filter(item => this.visible(item, this.currentContext!));
     if (visibleChildren.length === 0) return;
 
     const childDepth = parentDepth + 1;
@@ -495,7 +519,7 @@ export class ContextMenuManager {
       const item = parentLevel.element.querySelector(`[data-index="${itemIndex}"]`);
       return { x: parent.right, y: item?.getBoundingClientRect().top ?? parent.top, leftOf: parent.left };
     });
-    this.menuStack.push({ element: childPanel, unmount, items: visibleChildren, focusedIndex: -1 });
+    this.menuStack.push({ parentItem, element: childPanel, unmount, items: visibleChildren, focusedIndex: -1 });
 
     // Prevent submenu from stealing focus from root menu
     childPanel.addEventListener('mousedown', (e) => {
@@ -508,12 +532,7 @@ export class ContextMenuManager {
         this.submenuCloseTimer = null;
       }
     });
-    childPanel.addEventListener('mouseleave', () => {
-      this.submenuCloseTimer = setTimeout(() => {
-        this.submenuCloseTimer = null;
-        this.closeSubmenusFrom(childDepth);
-      }, SUBMENU_CLOSE_DELAY);
-    });
+    childPanel.addEventListener('mouseleave', () => this.scheduleClose(childDepth));
   }
 
   private closeSubmenusFrom(depth: number): void {
@@ -552,7 +571,7 @@ export class ContextMenuManager {
 
     const item = level.items[index];
     if (!item || !this.currentContext) return;
-    if (item.isDisabled && item.isDisabled(this.currentContext)) return;
+    if (!this.canUse(depth, item)) return;
 
     if (item.submenu && item.submenu.length > 0) {
       this.openSubmenu(depth, index);
@@ -568,7 +587,7 @@ export class ContextMenuManager {
     if (editor?.isEditing) {
       const committed = editor.commitAndClose('blur');
       if (ctx !== this.currentContext) return;
-      if (!committed || item.isDisabled?.(ctx)) {
+      if (!committed || !this.canUse(depth, item)) {
         this.returnToGrid();
         return;
       }
@@ -650,14 +669,16 @@ export class ContextMenuManager {
     if (next < 0) next = level.items.length - 1;
     if (next >= level.items.length) next = 0;
 
+    const enabled = this.refreshAvailability();
+    if (level !== this.menuStack[depth]) return;
     const startIndex = next;
     while (true) {
       const item = level.items[next];
-      if (!item.isDisabled || !this.currentContext || !item.isDisabled(this.currentContext)) break;
+      if (enabled.has(item)) break;
       next += delta > 0 ? 1 : -1;
       if (next < 0) next = level.items.length - 1;
       if (next >= level.items.length) next = 0;
-      if (next === startIndex) break;
+      if (next === startIndex) return;
     }
 
     this.setFocused(depth, next);

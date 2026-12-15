@@ -421,14 +421,19 @@ test('a remote row insertion keeps typing in the external title while retaining 
   expect(await page.evaluate(()=>window.commands)).toEqual([]);
 });
 
-test('the text selection of the active draft survives a new row above it', async ({ page }) => {
+for (const withMenu of [false, true]) test(`a new row preserves the selected draft text with ${withMenu ? 'the menu' : 'the field'} focused`, async ({ page }) => {
   await page.evaluate(address => window.sheet.editCell(address, '4275'), first);
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('Shift+ArrowLeft');
+  if (withMenu) {
+    await page.getByRole('grid').click({ button: 'right', position: { x: 85, y: 15 } });
+    await expect(page.locator('[data-menu-depth]')).toBeFocused();
+  }
   await page.evaluate(() => window.sheet.applySnapshot({
     columns: [{ id: 'a', title: 'A' }],
     rows: [{ id: 'new', cells: ['8'] }, { id: 'first', cells: ['2'] }, { id: 'second', cells: ['1'] }],
   }));
+  await expect(page.locator('[data-menu-depth]')).toHaveCount(0);
   await page.keyboard.type('9');
   await page.keyboard.press('Enter');
   expect(await page.evaluate(() => window.commands)).toEqual([edit('4295')]);

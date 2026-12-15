@@ -109,6 +109,13 @@ export class InlineEditor {
     this.textarea?.focus({ preventScroll: true });
   }
 
+  /** A menu can borrow keyboard focus while the draft keeps its selection. */
+  get draftSelection() {
+    const field = this.textarea;
+    if (!field || !this.isEditing) return undefined;
+    return { start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection };
+  }
+
   /** Preserve source strings for both editor commits and clipboard operations. */
   get exactText(): boolean {
     return this.hooks.exactText ?? false;

@@ -135,7 +135,9 @@ interface MenuActionContext {
 
 ## Submenus
 
-Items with a `submenu` property render a nested menu panel. Submenus are recursive — each child can have its own `submenu`:
+A command can open another panel at any depth. Move the pointer directly into the next panel or press Right. A disabled or hidden parent blocks its entire branch, even if its availability changes after the submenu opens.
+
+When calling `setItems`, reuse the same item objects for commands that remain available. Replacing or removing the active root command dismisses its menu. An unrelated change preserves the current branch and keeps its position stable. Reopen the menu to see new commands.
 
 ```ts
 cm?.registerItem({
@@ -188,7 +190,9 @@ Submenus open beside the parent item. They use the left side when the right side
 
 ### Visibility
 
-Empty submenus (all children hidden via `isVisible` returning `false`) are automatically hidden from the menu.
+Each item’s `contexts` must include the target that opened the menu. This applies at every depth, before the grid checks `isVisible` and `isDisabled`. A group appears only when at least one child is visible. Disabled items remain visible.
+
+The grid checks availability again as you move through the menu or choose an action. If all displayed choices in a panel disappear, the panel closes. Reopen it from its parent to see newly visible choices. When the last panel closes, keyboard input returns to the current draft or grid.
 
 ## Plugin Integration
 

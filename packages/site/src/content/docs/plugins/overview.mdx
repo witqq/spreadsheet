@@ -151,7 +151,7 @@ The grid rolls back a rejected edit or view change, calls `onCommandError(error,
 
 Pass the latest confirmed document to `applySnapshot`, even if it matches an earlier snapshot. An update to presence during a pending write preserves local input. After delivery, the supplied snapshot determines the cell sources and formula results. Replacing a source invalidates history entries that touch it. Independent edits remain undoable within the same grid. A structural rebuild clears positional history.
 
-The active draft follows its row and column IDs through reordering. Save the draft passed to `onDraftChange` and restore interrupted input with `editCell(address, value, originalValue)`. The original value is the source when editing began. Undo restores the input displaced at commit. `onDetachedDraft` reports a draft whose target disappeared or became read-only.
+The active draft follows its row and column IDs through reordering. If a structural update closes the grid menu, typing resumes at the previous selection in the surviving draft. An external field that has taken focus keeps it. Save the draft passed to `onDraftChange` and restore interrupted input with `editCell(address, value, originalValue)`. The original value is the source when editing began. Undo restores the input displaced at commit. `onDetachedDraft` reports a draft whose target disappeared or became read-only.
 
 ### Share a selection
 

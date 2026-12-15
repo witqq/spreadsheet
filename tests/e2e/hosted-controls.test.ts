@@ -34,6 +34,110 @@ async function clickVisible(page:Page, selector:string) {
   await button.click();
 }
 
+test('nested menu stays under the pointer and respects the whole branch on keyboard activation',async ({page})=>{
+  await page.clock.install();
+  await openGrid(page);
+  await page.evaluate(()=>{
+    window.sheet.engine.registerContextMenuItem({
+      id:'format',label:'Format',contexts:['corner'],isDisabled:()=>window.hold,
+      submenu:[{id:'align',label:'Alignment',contexts:['corner'],submenu:[
+        {id:'left',label:'Left',contexts:['corner'],action:()=>window.ids.push('left')},
+      ]}],
+    });
+  });
+  await page.evaluate(()=>window.sheet.engine.registerContextMenuItem({
+    id:'insert',label:'Insert',contexts:['corner'],action:()=>window.ids.push('insert'),
+  }));
+  const corner=()=>page.getByRole('grid').click({button:'right',position:{x:22,y:16}});
+  const levels=page.locator('[data-menu-depth]');
+  await corner();
+  for (const name of ['Format','Alignment','Left']) {
+    await page.getByText(name,{exact:true}).hover();
+    await page.clock.fastForward(250);
+  }
+  await expect(levels).toHaveCount(3);
+  await page.evaluate(()=>{
+    const manager=window.sheet.engine.getContextMenuManager()!;
+    const format=manager.getItems().get('format')!;
+    manager.setItems([format]);
+  });
+  await page.getByText('Left',{exact:true}).click();
+  expect(await page.evaluate(()=>window.ids)).toEqual(['left']);
+
+  await corner();
+  for (const key of ['ArrowDown','ArrowRight','ArrowRight']) await page.keyboard.press(key);
+  await expect(levels).toHaveCount(3);
+  await page.evaluate(()=>{window.hold=true});
+  await page.keyboard.press('Enter');
+  expect(await page.evaluate(()=>window.ids)).toEqual(['left']);
+  await corner();
+  for (const key of ['ArrowDown','ArrowRight']) await page.keyboard.press(key);
+  await expect(levels).toHaveCount(1);
+
+  await page.evaluate(()=>{window.hold=false});
+  await page.getByText('Format',{exact:true}).click();
+  await expect(levels).toHaveCount(2);
+  for (const key of ['ArrowDown','ArrowRight']) await page.keyboard.press(key);
+  await expect(levels).toHaveCount(3);
+  await page.evaluate(()=>window.sheet.engine.unregisterContextMenuItem('format'));
+  await expect(levels).toHaveCount(0);
+  await expect(page.getByRole('grid')).toBeFocused();
+});
+
+test('menu returns to the nearest visible level when the last displayed choice disappears',async ({page})=>{
+  await openGrid(page);
+  await page.evaluate(()=>window.sheet.engine.registerContextMenuItem({
+    id:'format',label:'Format',contexts:['corner'],submenu:[
+      {id:'left',label:'Left',contexts:['corner'],isVisible:()=>!window.hold,action:()=>window.ids.push('left')},
+      {id:'right',label:'Right',contexts:['corner'],isVisible:()=>!!window.hold && !window.ids.length,
+        action:()=>window.ids.push('right')},
+    ],
+  }));
+  const grid=page.getByRole('grid');
+  const panels=page.locator('[data-menu-depth]');
+  const open=async ()=>{
+    await grid.click({button:'right',position:{x:22,y:16}});
+    for (const key of ['ArrowDown','ArrowRight']) await page.keyboard.press(key);
+    await expect(panels.last()).toHaveText('Left');
+    await page.evaluate(()=>{window.hold=true});
+    await page.keyboard.press('Enter');
+  };
+  await open();
+  await expect(panels).toHaveCount(1);
+  for (const key of ['ArrowRight','Enter']) await page.keyboard.press(key);
+  expect(await page.evaluate(()=>window.ids)).toEqual(['right']);
+
+  await page.evaluate(()=>{window.hold=false});
+  await grid.dblclick({position:{x:80,y:49}});
+  const editor=page.locator('textarea');
+  await editor.fill('draft');
+  await open();
+  await expect(panels).toHaveCount(0);
+  await expect(editor).toBeFocused();
+  await page.keyboard.press('End');
+  await page.keyboard.type('!');
+  await expect(editor).toHaveValue('draft!');
+  expect(await page.evaluate(()=>window.ids)).toEqual(['right']);
+});
+
+test('nested menu applies the target region before evaluating plugin conditions',async ({page})=>{
+  await openGrid(page);
+  await page.evaluate(()=>window.sheet.engine.registerContextMenuItem({
+    id:'insert',label:'Insert',contexts:['header','cell'],submenu:[
+      {id:'row',label:'Row Above',contexts:['cell'],
+        isVisible:ctx=>{window.ids.push('row '+ctx.row);return true},
+        action:()=>window.ids.push('row')},
+      {id:'column',label:'Column Left',contexts:['header'],
+        action:ctx=>window.ids.push('column '+ctx.col)},
+    ],
+  }));
+  await page.getByRole('grid').click({button:'right',position:{x:85,y:16}});
+  for (const key of ['ArrowUp','ArrowRight']) await page.keyboard.press(key);
+  await expect(page.locator('[data-menu-depth="1"]')).toHaveText('Column Left');
+  await page.keyboard.press('Enter');
+  expect(await page.evaluate(()=>window.ids)).toEqual(['column 0']);
+});
+
 test('blank header and gutter keep the draft, last column and row still accept commands',async ({page})=>{
   const errors:string[]=[];
   page.on('pageerror',err=>errors.push(err.message));
