@@ -61,17 +61,48 @@ interface MenuLevel {
 const SUBMENU_OPEN_DELAY = 200;
 const SUBMENU_CLOSE_DELAY = 150;
 
+const defaults = new Map(createDefaultMenuItems().map(item => [item.id, item]));
+
 /** IDs of built-in default menu items that setItems() preserves. */
-export const DEFAULT_MENU_ITEM_IDS = new Set([
-  'cut',
-  'copy',
-  'paste',
-  'sort-asc',
-  'sort-desc',
-  'insert-row-above',
-  'insert-row-below',
-  'delete-row',
+export const DEFAULT_MENU_ITEM_IDS = new Set(defaults.keys());
+
+// The standard symbols are part of the public item data. Render them
+// without depending on the WebView's installed emoji or symbol fonts.
+const symbolPaths = new Map([
+  ['✂', 'M9 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0M8 8l13 13M8 16L21 3'],
+  ['📋', 'M9 9h11v12H9zM5 15H3V3h11v2'],
+  ['📥', 'M9 5H5v16h14V5h-4M9 3h6v4H9zM9 12h6M9 16h4'],
+  ['↑', 'M5 10l7-7 7 7M12 3v18'],
+  ['↓', 'M5 14l7 7 7-7M12 21V3'],
+  ['⬆', 'M3 14h18v6H3zM12 3v8M8 7h8'],
+  ['⬇', 'M3 4h18v6H3zM12 13v8M8 17h8'],
+  ['🗑', 'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7'],
 ]);
+
+function menuIcon(doc: Document, icon: string, standardIcon?: string): Element {
+  const shape = icon === standardIcon && symbolPaths.get(icon);
+  if (!shape) {
+    const span = doc.createElement('span');
+    span.textContent = icon;
+    return span;
+  }
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '16');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.style.display = 'block';
+  const path = doc.createElementNS(ns, 'path');
+  path.setAttribute('d', shape);
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('stroke-linejoin', 'round');
+  path.setAttribute('stroke-width', '1.8');
+  svg.appendChild(path);
+  return svg;
+}
 
 export class ContextMenuManager {
   private readonly container: HTMLElement;
@@ -286,12 +317,14 @@ export class ContextMenuManager {
     const panel = document.createElement('div');
     this.styleMenu(panel);
     panel.dataset.menuDepth = String(depth);
+    const hasIcons = items.some(item => !!item.icon);
 
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       const disabled = item.isDisabled ? item.isDisabled(ctx) : false;
       const hasSubmenu = !!(item.submenu && item.submenu.length > 0);
       const row = this.createMenuItemElement(item, i, disabled, hasSubmenu, depth);
+      if (hasIcons && !item.icon) row.style.paddingInlineStart = '40px';
       panel.appendChild(row);
 
       if (item.separator && i < items.length - 1) {
@@ -343,18 +376,21 @@ export class ContextMenuManager {
     s.alignItems = 'center';
     s.padding = '6px 12px';
     s.boxSizing = 'border-box';
-    if (this.container.ownerDocument.defaultView?.matchMedia?.('(pointer: coarse)').matches) {
-      s.minHeight = '44px';
-    }
+    const touch = this.container.ownerDocument.defaultView?.matchMedia?.('(pointer: coarse)').matches;
+    if (touch) s.minHeight = '44px';
     s.cursor = disabled ? 'default' : 'pointer';
     s.opacity = disabled ? '0.4' : '1';
     s.gap = '8px';
 
+    // Submenus have their own IDs. A root override can also supply a new
+    // shortcut or glyph without changing the command ID.
+    const standard = depth === 0 ? defaults.get(item.id) : undefined;
     if (item.icon) {
       const iconSpan = document.createElement('span');
-      iconSpan.textContent = item.icon;
-      iconSpan.style.width = '20px';
-      iconSpan.style.textAlign = 'center';
+      iconSpan.appendChild(menuIcon(row.ownerDocument, item.icon, standard?.icon));
+      iconSpan.style.flex = '0 0 20px';
+      iconSpan.style.display = 'grid';
+      iconSpan.style.placeItems = 'center';
       row.appendChild(iconSpan);
     }
 
@@ -371,7 +407,7 @@ export class ContextMenuManager {
       chevron.style.opacity = '0.6';
       chevron.dataset.chevron = 'true';
       row.appendChild(chevron);
-    } else if (item.shortcut) {
+    } else if (item.shortcut && !(touch && item.shortcut === standard?.shortcut)) {
       const shortcutSpan = document.createElement('span');
       shortcutSpan.textContent = item.shortcut;
       shortcutSpan.style.marginLeft = '24px';

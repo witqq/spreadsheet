@@ -34,6 +34,62 @@ async function clickVisible(page:Page, selector:string) {
   await button.click();
 }
 
+test('blank header and gutter keep the draft, last column and row still accept commands',async ({page})=>{
+  const errors:string[]=[];
+  page.on('pageerror',err=>errors.push(err.message));
+  await openGrid(page);
+  const grid=page.getByRole('grid');
+  const menu=page.locator('[data-menu-depth]');
+  const editor=page.locator('textarea');
+  await grid.dblclick({position:{x:80,y:49}});
+  await editor.fill('draft');
+  for (const position of [{x:450,y:16},{x:22,y:220}]) {
+    await grid.click({position,button:'right'});
+    await expect(menu).toHaveCount(0);
+    await expect(editor).toBeFocused();
+  }
+  await page.keyboard.press('End');
+  await page.keyboard.type('!');
+  await expect(editor).toHaveValue('draft!');
+  expect(await page.evaluate(()=>[window.selected,window.sheet.engine.getSortColumns(),window.commands]))
+    .toEqual([{rowId:'first',columnId:'a'},[],[]]);
+  await page.keyboard.press('Escape');
+  await grid.click({position:{x:220,y:16},button:'right'});
+  await menu.getByText('Insert Column After',{exact:true}).click();
+  await grid.click({position:{x:22,y:75},button:'right'});
+  await menu.getByText('Insert Row Below',{exact:true}).click();
+  expect(await page.evaluate(()=>window.commands)).toEqual([
+    {type:'insertColumn',columnId:'b',position:'after'},
+    {type:'insertRow',rowId:'next',position:'after'},
+  ]);
+  expect(errors).toEqual([]);
+});
+
+test('a slight drag with the secondary button never resizes or fills cells',async ({page})=>{
+  await openGrid(page);
+  const grid=page.getByRole('grid');
+  await grid.click({position:{x:80,y:45}});
+  const box=await grid.boundingBox();
+  const geometry=()=>page.evaluate(()=>{
+    const layout=window.sheet.engine.getLayoutEngine()!;
+    return [0,1].map(i=>({
+      right:layout.rowNumberWidth+layout.getColumnX(i)+layout.getColumnWidth(i),
+      bottom:layout.headerHeight+layout.getRowY(i)+layout.getRowHeight(i),
+    }));
+  });
+  const before=await geometry();
+  const [first,last]=before;
+  for (const [x,y,dx,dy] of [[last.right+2,16,3,0],[22,last.bottom+2,0,3],[first.right-1,first.bottom-1,3,0]]) {
+    await page.mouse.move(box!.x+x,box!.y+y);
+    await page.mouse.down({button:'right'});
+    await page.mouse.move(box!.x+x+dx,box!.y+y+dy);
+    await page.mouse.up({button:'right'});
+  }
+  expect(await geometry()).toEqual(before);
+  expect(await page.evaluate(()=>[window.commands,window.sheet.engine.getCell(0,1)?.formula]))
+    .toEqual([[],'=A1*2']);
+});
+
 test('reopen both bounds from the filter icon and the column menu',async ({page})=>{
   const grid=await setup(page,192,[{columnId:'a',operator:'between',value:2,valueTo:4}]);
   expect(await visibleRows(page)).toEqual([3]);

@@ -18,6 +18,8 @@ import { Code } from '@astrojs/starlight/components';
 
 Right-click a cell, column header, or row number. On a touch screen, hold the same target still. Scrolling, cancelling the touch, or replacing its row interrupts the gesture. Inside a text field, a long press opens the system text menu.
 
+The empty space after the last column header or below the last row number has no commands. A right-click there leaves the cell draft in focus. Use the primary mouse button to drag a resize border or the fill handle.
+
 A menu can extend beyond a short grid. If the visible window cannot fit all commands, scroll the list or use the Up and Down arrow keys. Press Escape at the top level to resume typing in an open draft. Choosing a command first asks the editor to commit. If the editor refuses, the command stops and the draft stays open.
 
 ## Registering Custom Items
@@ -162,7 +164,7 @@ cm?.registerItem({
 });
 ```
 
-Submenu items display a `▸` chevron; leaf items display their keyboard shortcut.
+Items with a submenu show a `▸` chevron. Other items show their shortcut if supplied. On touch screens with a coarse primary pointer, the standard Cut, Copy and Paste commands omit their Ctrl hints. Custom shortcuts and submenu icons remain visible.
 
 ### Submenu Positioning
 

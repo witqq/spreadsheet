@@ -158,6 +158,7 @@ export class ColumnResizeManager {
   }
 
   private handleMouseDown = (e: MouseEvent): void => {
+    if (e.button !== 0) return;
     const colIndex = this.getResizeColumnAt(e.offsetX, e.offsetY);
     if (colIndex < 0) return;
 

@@ -177,6 +177,8 @@ export class EventTranslator {
    * to a grid region + cell address, accounting for scroll offset and header/gutter.
    */
   hitTest(offsetX: number, offsetY: number): HitTestResult {
+    const outside: HitTestResult = { region: 'outside', row: -1, col: -1 };
+    if (offsetX < 0 || offsetY < 0) return outside;
     const scrollX = this.scrollManager.scrollX;
     const scrollY = this.scrollManager.scrollY;
     const headerHeight = this.layoutEngine.headerHeight;
@@ -206,7 +208,7 @@ export class EventTranslator {
       // Column header click — use effective scrollX (0 for frozen col headers)
       const contentX = offsetX - rowNumberWidth + effectiveScrollX;
       const col = this.layoutEngine.getColAtX(contentX);
-      if (col < 0) return { region: 'header', row: -1, col };
+      if (col < 0) return outside;
 
       // Check if click is on sort or filter icon zones (right side of header cell)
       const colX = this.layoutEngine.getColumnX(col);
@@ -233,6 +235,7 @@ export class EventTranslator {
       // Row number click — use effective scrollY (0 for frozen row area)
       const contentY = offsetY - headerHeight + effectiveScrollY;
       const row = this.layoutEngine.getRowAtY(contentY);
+      if (row < 0) return outside;
 
       // Check if click is on a row group toggle — entire gutter is toggle target
       if (this.rowGroupManager && row >= 0) {
@@ -251,9 +254,7 @@ export class EventTranslator {
     const row = this.layoutEngine.getRowAtY(contentY);
     const col = this.layoutEngine.getColAtX(contentX);
 
-    if (row < 0 || col < 0) {
-      return { region: 'outside', row: -1, col: -1 };
-    }
+    if (row < 0 || col < 0) return outside;
 
     // Sub-cell hit zone resolution
     const zoneResult = this.resolveHitZone(row, col, contentX, contentY);
@@ -397,8 +398,12 @@ export class EventTranslator {
   private handleMouseDown = (e: MouseEvent): void => {
     // Secondary clicks belong to contextmenu. Activating a cell here can
     // follow a link before the user has chosen any command.
-    if (e.button !== 0) return;
     const gridEvent = this.translateMouseEvent(e);
+    if (gridEvent.region === 'outside') {
+      e.preventDefault();
+      return;
+    }
+    if (e.button !== 0) return;
     this.eventBus.emit('gridMouseDown', gridEvent);
 
     // Focus the scroll container for keyboard events
@@ -457,7 +462,8 @@ export class EventTranslator {
     this.cancelTouch();
     // A native touch menu can arrive before release or after cancellation.
     if (contact && !target || !contact && 'pointerType' in e && e.pointerType === 'touch') return;
-    this.eventBus.emit('gridContextMenu', { ...this.translateMouseEvent(e), ...target?.hit });
+    const event = { ...this.translateMouseEvent(e), ...target?.hit };
+    if (event.region !== 'outside') this.eventBus.emit('gridContextMenu', event);
   };
 
   // --- Touch event handlers ---
@@ -495,7 +501,7 @@ export class EventTranslator {
     const offsetX = point.clientX - rect.left;
     const offsetY = point.clientY - rect.top;
     const hit = this.hitTest(offsetX, offsetY);
-    if (hit.region !== start.hit.region || hit.hitZone !== start.hit.hitZone ||
+    if (hit.region === 'outside' || hit.region !== start.hit.region || hit.hitZone !== start.hit.hitZone ||
         hit.row !== start.hit.row || hit.col !== start.hit.col ||
         this.dataView.getPhysicalRow(hit.row) !== start.physicalRow) return;
     return { hit, offsetX, offsetY };

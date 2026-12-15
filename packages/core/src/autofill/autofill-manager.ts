@@ -155,6 +155,7 @@ export class AutofillManager {
   }
 
   private handleMouseDown = (e: MouseEvent): void => {
+    if (e.button !== 0) return;
     if (!this.isOnHandle(e.offsetX, e.offsetY)) return;
 
     e.stopImmediatePropagation();

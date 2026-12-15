@@ -136,6 +136,7 @@ export class RowResizeManager {
   }
 
   private handleMouseDown = (e: MouseEvent): void => {
+    if (e.button !== 0) return;
     const rowIndex = this.getResizeRowAt(e.offsetX, e.offsetY);
     if (rowIndex < 0) return;
 
