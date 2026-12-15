@@ -34,6 +34,170 @@ async function clickVisible(page:Page, selector:string) {
   await button.click();
 }
 
+test('filter dismissal resumes search and the selected digit inside the time editor',async ({page})=>{
+  await openGrid(page);
+  const engine=await page.evaluateHandle(async ()=>{
+    window.sheet.destroy();
+    const {SpreadsheetEngine}:typeof import('../../packages/core/src/index')=await import(new URL('/core.js',location.href).href);
+    const engine=new SpreadsheetEngine({
+      columns:[
+        {key:'fruit',type:'select',title:'Fruit',width:128,selectOptions:[{value:'apple'},{value:'apricot'}]},
+        {key:'time',type:'datetime',title:'Time',width:128},
+      ],
+      data:[{fruit:'apple',time:'2026-03-01T04:30'}],rowCount:1,editable:true,
+    });
+    engine.mount(document.querySelector('main')!);
+    return engine;
+  });
+  const grid=page.getByRole('grid');
+  const inputs=page.getByRole('dialog').getByRole('textbox');
+  const interrupt=()=>engine.evaluate(e=>{e.openFilterPanel(0);e.closeFilterPanel()});
+  await grid.dblclick({position:{x:80,y:47}});
+  await page.keyboard.type('ap');
+  await interrupt();
+  await page.keyboard.type('r');
+  await expect(inputs).toHaveValue('apr');
+  await page.keyboard.press('Enter');
+  expect(await engine.evaluate(e=>e.getCellStore().get(0,0)?.value)).toBe('apricot');
+
+  await grid.dblclick({position:{x:218,y:47}});
+  await page.keyboard.press('Tab');
+  await interrupt();
+  await page.keyboard.type('15');
+  await expect(inputs.first()).toHaveValue('15');
+  await interrupt();
+  await page.keyboard.press('ArrowUp');
+  await expect(inputs.first()).toHaveValue('16');
+  await inputs.last().click();
+  await interrupt();
+  await page.keyboard.press('ArrowDown');
+  await expect(inputs.last()).toBeFocused();
+  await expect(inputs.last()).toHaveValue('29');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Shift+ArrowRight');
+  await interrupt();
+  await page.keyboard.press('Backspace');
+  await expect(inputs.last()).toHaveValue('0');
+  await interrupt();
+  await page.keyboard.type('4');
+  await expect(inputs.last()).toHaveValue('40');
+  await page.keyboard.press('Enter');
+  expect(await engine.evaluate(e=>e.getCellStore().get(0,1)?.value)).toBe('2026-03-01T16:40');
+});
+
+test('calendar keeps keyboard input after filter dismissal and cannot write through a reused row',async ({page})=>{
+  await openGrid(page);
+  const engine=await page.evaluateHandle(async ()=>{
+    window.sheet.destroy();
+    const {SpreadsheetEngine}:typeof import('../../packages/core/src/index')=await import(new URL('/core.js',location.href).href);
+    const engine=new SpreadsheetEngine({
+      columns:[{key:'date',type:'date',title:'Date',width:128},{key:'amount',title:'Amount',width:128}],
+      data:[{date:'2026-03-01',amount:2},{date:'2026-08-15',amount:4}],rowCount:2,editable:true,
+    });
+    engine.mount(document.querySelector('main')!);
+    return engine;
+  });
+  const calendar=page.getByRole('dialog',{name:'Date picker'});
+  const open=async ()=>{
+    await page.getByRole('grid').dblclick({position:{x:80,y:47}});
+    await expect(calendar).toBeFocused();
+  };
+  const chooseNext=async ()=>{
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Enter');
+  };
+  const dates=()=>engine.evaluate(e=>[0,1].map(row=>e.getCellStore().get(row,0)?.value));
+  await open();
+  await engine.evaluate(e=>{
+    e.openFilterPanel(1);
+    e.setColumnFilter(1,[{col:1,operator:'greaterThan',value:1}]);
+  });
+  await expect(calendar).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(calendar).toHaveCount(0);
+
+  await open();
+  await engine.evaluate(e=>e.replaceRows(1,[{date:'2030-01-02',amount:4}]));
+  await chooseNext();
+  expect(await dates()).toEqual(['2026-03-02','2030-01-02']);
+  await open();
+  await engine.evaluate(e=>e.replaceRows(0,[{date:'2027-01-01',amount:2}]));
+  await expect(calendar).toHaveCount(0);
+  await open();
+  await engine.evaluate(e=>e.sortBy([{col:1,direction:'desc'}]));
+  await expect(calendar).toHaveCount(0);
+  await open();
+  await engine.evaluate(e=>e.getCellStore().set(1,0,{value:'2030-01-02',readOnly:true}));
+  await chooseNext();
+  expect(await dates()).toEqual(['2027-01-01','2030-01-02']);
+});
+
+test('standalone menu and filter return typing to the surviving draft without taking another field’s focus',async ({page})=>{
+  await openGrid(page);
+  const engine=await page.evaluateHandle(async ()=>{
+    window.sheet.destroy();
+    const {SpreadsheetEngine}:typeof import('../../packages/core/src/index')=await import(new URL('/core.js',location.href).href);
+    const engine=new SpreadsheetEngine({
+      columns:[{key:'name',title:'Name',width:128},{key:'age',title:'Age',width:128}],
+      data:[{name:'Alice',age:22},{name:'Bob',age:25}],rowCount:200,editable:true,
+    });
+    engine.mount(document.querySelector('main')!);
+    document.body.append(document.createElement('input'));
+    return engine;
+  });
+  const grid=page.getByRole('grid'), editor=page.locator('textarea');
+  const menu=page.locator('[data-menu-depth]');
+  const rowMenu=()=>grid.click({button:'right',position:{x:22,y:74}});
+  await grid.dblclick({position:{x:80,y:47}});
+  await editor.fill('draft');
+  await editor.evaluate(field=>field.setSelectionRange(2,2));
+  await rowMenu();
+  await expect(menu).toBeFocused();
+  await engine.evaluate(e=>e.replaceRows(1,[{name:'Bob2',age:26}]));
+  await expect(menu).toHaveCount(0);
+  await page.keyboard.type('X');
+  await expect(editor).toHaveValue('drXaft');
+
+  await engine.evaluate(e=>e.openFilterPanel(1));
+  const filter=page.locator('.wit-filter-value').first();
+  await filter.fill('unsent');
+  await engine.evaluate(e=>e.setColumnFilter(0,[{col:0,operator:'isNotEmpty'}]));
+  await expect(filter).toBeFocused();
+  await expect(filter).toHaveValue('unsent');
+  await engine.evaluate(e=>e.setColumnFilter(1,[{col:1,operator:'greaterThan',value:1}]));
+  await expect(filter).toHaveCount(0);
+  await page.keyboard.type('Y');
+  await expect(editor).toHaveValue('drXYaft');
+
+  await engine.evaluate(e=>e.clearFilters());
+  await rowMenu();
+  await grid.hover({position:{x:405,y:200}});
+  await page.mouse.wheel(0,125);
+  await expect(editor).toHaveCount(0);
+  await expect(menu).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(grid).toBeFocused();
+
+  const title=page.locator('body > input');
+  for (const allow of [true,false]) {
+    await engine.evaluate((e,allow)=>{
+      const edit=e.getInlineEditor()!;
+      edit.setHooks({beforeCommit:()=>allow});
+      edit.open(9,0,allow?'saved':'draft');
+    },allow);
+    await title.focus();
+    const before=await grid.evaluate(g=>g.scrollTop);
+    await page.mouse.wheel(0,50);
+    await expect.poll(()=>grid.evaluate(g=>g.scrollTop)).toBeGreaterThan(before);
+    await page.keyboard.type('Z');
+    await expect(title).toHaveValue(allow?'Z':'ZZ');
+    await expect(editor).toHaveCount(allow?0:1);
+  }
+  await expect(editor).toHaveValue('draft');
+});
+
 test('nested menu stays under the pointer and respects the whole branch on keyboard activation',async ({page})=>{
   await page.clock.install();
   await openGrid(page);

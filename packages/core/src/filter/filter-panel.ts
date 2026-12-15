@@ -60,6 +60,10 @@ export class FilterPanel {
     return this._isOpen;
   }
 
+  get hasFocus(): boolean {
+    return this.panel?.contains(this.panel.ownerDocument.activeElement) ?? false;
+  }
+
   get currentCol(): number {
     return this._currentCol;
   }

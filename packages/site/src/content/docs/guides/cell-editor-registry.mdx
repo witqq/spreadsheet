@@ -12,6 +12,7 @@ The `CellEditorRegistry` determines which editor opens when a user activates a c
 | Editor | Column Type | Behavior |
 |---|---|---|
 | **InlineEditor** | fallback (all) | Textarea overlay; handles Enter, Escape, Tab, scroll |
+| **SelectEditor** | `'select'` | Filterable list of `selectOptions` |
 | **DatePickerEditor** | `'date'` | Calendar overlay; commits `YYYY-MM-DD` |
 | **DateTimeEditor** | `'datetime'` | Calendar + time spinners; commits `YYYY-MM-DDTHH:mm` |
 
@@ -33,10 +34,10 @@ registry.resolve(column, cellValue)
 ### By Column Type
 
 ```ts
-engine.registerCellEditor(myEditor, 'currency', 10);
+engine.registerCellEditor(myEditor, 'custom', 10);
 ```
 
-This registers `myEditor` to handle columns with `type: 'currency'` at priority 10.
+This registers `myEditor` to handle columns with `type: 'custom'` at priority 10.
 
 ### By Predicate
 
@@ -62,6 +63,7 @@ interface CellEditor {
   readonly isOpen: boolean;
   readonly editingRow: number;
   readonly editingCol: number;
+  readonly keyboardTarget?: HTMLElement | null;
 
   open(context: CellEditorContext, commitFn: CellEditorCommit, closeFn: CellEditorClose): void;
   close(reason: EditorCloseReason): void;
@@ -77,9 +79,13 @@ interface CellEditor {
 
 1. **Open**: The engine calls `editor.open(context, commitFn, closeFn)`. The editor renders its DOM into `context.container`.
 2. **Value change**: The editor manages its own internal state.
-3. **Commit**: Call `commitFn(row, col, oldValue, newValue)` to write the value. This executes a `CellEditCommand` via the command manager and emits a `cellChange` event.
-4. **Close**: Call `closeFn(reason)` or the engine calls `editor.close(reason)`. The editor removes its DOM.
+3. **Commit**: Call `commitFn(row, col, oldValue, newValue)` with the coordinates supplied to `open`. The engine checks that this opening still owns the same editable record. An accepted edit executes a `CellEditCommand` and emits a `cellChange` event.
+4. **Close**: Remove your controls and call `closeFn(reason)`. If you extend `BaseOverlayEditor`, use `this.close(reason)` to do both.
 5. **Destroy**: Called during engine teardown to release all resources.
+
+The engine dismisses an overlay if its record is replaced, moves to another row during sorting or disappears from the current view. An update to a different row leaves the editor open. Keep callbacks local to each opening. A stale callback cannot write to a replacement record.
+
+Focus a control inside `context.container` during `open`. If the editor has several controls, expose the current one through `keyboardTarget`. `BaseOverlayEditor` tracks the last focused control inside the dialog automatically. When a menu or filter releases keyboard focus back to a still-open editor, the engine resumes input in that control and preserves the selection in text fields. A click in another field leaves focus there. Without `keyboardTarget`, it tries the control focused during `open`. If the control is unavailable, the engine dismisses the overlay and returns to the grid.
 
 ### CellEditorContext
 
@@ -110,7 +116,7 @@ The `reason` parameter in `close()` tells the engine how to handle focus after c
 ## DOM and Focus
 
 - **InlineEditor**: Creates a `<textarea>` positioned over the cell via `LayoutEngine.getCellRect()`, z-index 20. Auto-focuses and selects content on open. Scroll commits and closes (except for frozen corner cells).
-- **Overlay editors** (date, datetime): Create a `<div role="dialog">`, z-index 50. Positioned below the cell (flips above if needed). Outside click closes.
+- **Overlay editors** (date, datetime, select): Create a `<div role="dialog">`, z-index 50. Positioned below the cell (flips above if needed). Outside click closes.
 
 ## Theme and Locale Propagation
 
@@ -125,8 +131,7 @@ Priority determines which editor wins when multiple matchers match the same cell
 ```ts
 const registry = engine.getCellEditorRegistry();
 
-// Default select editor for all 'select' columns (priority 0)
-registry.registerForType(selectEditor, 'select', 0);
+// The engine already registers SelectEditor at priority 0.
 
 // Special select editor for the 'country' column (priority 10 — wins)
 registry.register(
@@ -139,21 +144,21 @@ registry.register(
 ### Override by Cell Value
 
 ```ts
-// Currency editor for number columns that have currency data
+// Only use the currency editor for numeric amounts in price columns
 registry.register(
   currencyEditor,
-  (column, value) => column.type === 'number' && column.key?.startsWith('price'),
+  (column, value) => column.type === 'number' && column.key.startsWith('price') && typeof value === 'number',
   5,
 );
 ```
 
-### Override by Metadata
+### Override by Column Type and Key
 
 ```ts
-// Color picker for cells with a 'color' metadata flag
+// Use the color picker only for the background column
 registry.register(
   colorPickerEditor,
-  (column, value) => column.metadata?.editorType === 'color',
+  (column) => column.type === 'custom' && column.key === 'background',
   15,
 );
 ```
@@ -182,7 +187,7 @@ Extend `BaseOverlayEditor` for editors that render as a positioned overlay panel
 ### Example: Color Picker Overlay
 
 ```ts
-import { BaseOverlayEditor, CellValue } from '@witqq/spreadsheet';
+import { BaseOverlayEditor, type CellValue } from '@witqq/spreadsheet';
 
 class ColorPickerEditor extends BaseOverlayEditor {
   readonly id = 'color-picker';
@@ -210,8 +215,8 @@ class ColorPickerEditor extends BaseOverlayEditor {
     confirmBtn.textContent = 'Apply';
     confirmBtn.style.width = '100%';
     confirmBtn.addEventListener('click', () => {
-      this.commitFn?.(this.editingRow, this.editingCol, null, this.selectedColor);
-      this.closeFn?.('enter');
+      this.commitFn?.(this.editingRow, this.editingCol, this.originalValue, this.selectedColor);
+      this.close('enter');
     });
 
     this.overlay!.appendChild(input);
@@ -220,19 +225,23 @@ class ColorPickerEditor extends BaseOverlayEditor {
 
   onKeyDown(e: KeyboardEvent): void {
     if (e.key === 'Enter') {
-      this.commitFn?.(this.editingRow, this.editingCol, null, this.selectedColor);
-      this.closeFn?.('enter');
+      this.commitFn?.(this.editingRow, this.editingCol, this.originalValue, this.selectedColor);
+      this.close('enter');
     } else if (e.key === 'Escape') {
-      this.closeFn?.('escape');
+      this.close('escape');
     }
   }
 }
 
-// Register for columns with type 'color'
-engine.getCellEditorRegistry().registerForType(new ColorPickerEditor(), 'color', 0);
+// For a column such as { key: 'background', title: 'Color', type: 'custom', width: 120 }
+engine.getCellEditorRegistry().register(
+  new ColorPickerEditor(),
+  column => column.type === 'custom' && column.key === 'background',
+  15,
+);
 ```
 
-`commitFn` and `closeFn` are protected fields set by `BaseOverlayEditor` during `open()` — use them to commit values and close the editor.
+`BaseOverlayEditor` sets `commitFn` during `open()`. Its `close()` method removes the overlay and notifies the engine.
 
 ## See Also
 

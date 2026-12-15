@@ -421,11 +421,14 @@ test('a remote row insertion keeps typing in the external title while retaining 
   expect(await page.evaluate(()=>window.commands)).toEqual([]);
 });
 
-for (const withMenu of [false, true]) test(`a new row preserves the selected draft text with ${withMenu ? 'the menu' : 'the field'} focused`, async ({ page }) => {
+for (const owner of ['field', 'menu', 'filter']) test(`a new row preserves the selected draft text with the ${owner} focused`, async ({ page }) => {
   await page.evaluate(address => window.sheet.editCell(address, '4275'), first);
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('Shift+ArrowLeft');
-  if (withMenu) {
+  if (owner === 'filter') {
+    await page.evaluate(() => window.sheet.engine.openFilterPanel(0));
+    await expect(page.locator('.wit-filter-value').first()).toBeFocused();
+  } else if (owner === 'menu') {
     await page.getByRole('grid').click({ button: 'right', position: { x: 85, y: 15 } });
     await expect(page.locator('[data-menu-depth]')).toBeFocused();
   }

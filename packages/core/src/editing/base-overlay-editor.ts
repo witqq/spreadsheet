@@ -30,6 +30,7 @@ export abstract class BaseOverlayEditor implements CellEditor {
   abstract readonly id: string;
 
   protected overlay: HTMLDivElement | null = null;
+  private lastControl: HTMLElement | null = null;
   protected _isOpen = false;
   protected _editingRow = -1;
   protected _editingCol = -1;
@@ -85,6 +86,10 @@ export abstract class BaseOverlayEditor implements CellEditor {
     return this._isOpen;
   }
 
+  get keyboardTarget(): HTMLElement | null {
+    return this.lastControl && this.overlay?.contains(this.lastControl) ? this.lastControl : this.overlay;
+  }
+
   get editingRow(): number {
     return this._editingRow;
   }
@@ -126,7 +131,8 @@ export abstract class BaseOverlayEditor implements CellEditor {
     context.container.appendChild(this.overlay);
     this._isOpen = true;
 
-    this.overlay.focus();
+    this.overlay.addEventListener('focusin', this.rememberControl);
+    this.keyboardTarget?.focus({ preventScroll: true });
 
     // Scroll closes the editor (unless frozen cell)
     this.scrollHandler = () => {
@@ -158,7 +164,9 @@ export abstract class BaseOverlayEditor implements CellEditor {
 
     this.onCloseCleanup();
 
+    this.lastControl = null;
     if (this.overlay) {
+      this.overlay.removeEventListener('focusin', this.rememberControl);
       this.overlay.removeEventListener('keydown', this.handleKeyDownBound);
       if (this.overlay.parentNode) {
         this.overlay.parentNode.removeChild(this.overlay);
@@ -261,6 +269,10 @@ export abstract class BaseOverlayEditor implements CellEditor {
   }
 
   // ─── Internal ──────────────────────────────────────
+
+  private rememberControl = (event: FocusEvent): void => {
+    if (event.target instanceof HTMLElement) this.lastControl = event.target;
+  };
 
   private handleKeyDownBound = (e: KeyboardEvent): void => {
     this.onKeyDown(e);

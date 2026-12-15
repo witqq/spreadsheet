@@ -114,6 +114,7 @@ export class DateTimeEditor extends BaseCalendarOverlayEditor {
   }
 
   protected renderContent(): void {
+    this.focusSection = 'calendar';
     // Calendar grid — day click selects (no commit)
     this.renderCalendarGrid((day) => {
       this.focusedDay = day;
@@ -137,9 +138,7 @@ export class DateTimeEditor extends BaseCalendarOverlayEditor {
     const hourLabel = this.locale?.dateTimePicker?.hour ?? 'Hour';
     const minuteLabel = this.locale?.dateTimePicker?.minute ?? 'Minute';
 
-    const hourGroup = this.createSpinGroup(hourLabel, this.hour, 0, 23, (val) => {
-      this.hour = val;
-    });
+    const hourGroup = this.createSpinGroup('hour', hourLabel, 23);
     this.hourInput = hourGroup.input;
 
     const sep = document.createElement('span');
@@ -147,9 +146,7 @@ export class DateTimeEditor extends BaseCalendarOverlayEditor {
     sep.style.fontWeight = 'bold';
     sep.style.fontSize = '14px';
 
-    const minuteGroup = this.createSpinGroup(minuteLabel, this.minute, 0, 59, (val) => {
-      this.minute = val;
-    });
+    const minuteGroup = this.createSpinGroup('minute', minuteLabel, 59);
     this.minuteInput = minuteGroup.input;
 
     timeRow.appendChild(hourGroup.el);
@@ -274,11 +271,9 @@ export class DateTimeEditor extends BaseCalendarOverlayEditor {
   }
 
   private createSpinGroup(
+    section: 'hour' | 'minute',
     label: string,
-    value: number,
-    min: number,
     max: number,
-    onChange: (val: number) => void,
   ): { el: HTMLDivElement; input: HTMLInputElement } {
     const theme = this.theme!;
     const group = document.createElement('div');
@@ -293,16 +288,10 @@ export class DateTimeEditor extends BaseCalendarOverlayEditor {
     lbl.style.color = theme.colors.headerText ?? theme.colors.cellText;
     group.appendChild(lbl);
 
-    const upBtn = this.createSpinButton('▲', () => {
-      const next = value >= max ? min : value + 1;
-      onChange(next);
-      this.rebuildOverlay();
-      this.overlay?.focus();
-    });
-
     const input = document.createElement('input');
     input.type = 'text';
-    input.value = pad2(value);
+    input.setAttribute('aria-label', label);
+    input.value = pad2(this[section]);
     input.style.width = '32px';
     input.style.textAlign = 'center';
     input.style.border = `1px solid ${theme.colors.gridLine}`;
@@ -314,40 +303,37 @@ export class DateTimeEditor extends BaseCalendarOverlayEditor {
     input.style.backgroundColor = theme.colors.cellEditBackground;
     input.style.outline = 'none';
 
-    input.addEventListener('focus', (e) => {
-      (e.target as HTMLInputElement).select();
-    });
-    input.addEventListener('change', () => {
+    const read = () => {
       const parsed = parseInt(input.value, 10);
-      if (!isNaN(parsed)) {
-        const clamped = clamp(parsed, min, max);
-        onChange(clamped);
-        input.value = pad2(clamped);
-      } else {
-        input.value = pad2(value);
-      }
+      return isNaN(parsed) ? this[section] : clamp(parsed, 0, max);
+    };
+    const set = (value: number) => {
+      this[section] = value;
+      input.value = pad2(value);
+    };
+    const step = (delta: number) => {
+      const count = max + 1;
+      set((read() + delta + count) % count);
+      input.focus({ preventScroll: true });
+      input.select();
+    };
+    input.addEventListener('focus', () => {
+      this.focusSection = section;
+      this.applyFocusSectionStyle();
+      input.select();
     });
+    // Opening another panel also fires change. Keep partially typed text
+    // and its caret intact until the user steps or confirms the value.
+    input.addEventListener('change', () => { this[section] = read(); });
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowUp') {
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         e.preventDefault();
         e.stopPropagation();
-        const next = value >= max ? min : value + 1;
-        onChange(next);
-        this.rebuildOverlay();
-        if (this.focusSection === 'hour') this.hourInput?.focus();
-        else if (this.focusSection === 'minute') this.minuteInput?.focus();
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        e.stopPropagation();
-        const next = value <= min ? max : value - 1;
-        onChange(next);
-        this.rebuildOverlay();
-        if (this.focusSection === 'hour') this.hourInput?.focus();
-        else if (this.focusSection === 'minute') this.minuteInput?.focus();
+        step(e.key === 'ArrowUp' ? 1 : -1);
       } else if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
-        input.dispatchEvent(new Event('change'));
+        set(read());
         this.commitValue();
       } else if (e.key === 'Escape') {
         e.preventDefault();
@@ -360,12 +346,8 @@ export class DateTimeEditor extends BaseCalendarOverlayEditor {
       }
     });
 
-    const downBtn = this.createSpinButton('▼', () => {
-      const next = value <= min ? max : value - 1;
-      onChange(next);
-      this.rebuildOverlay();
-      this.overlay?.focus();
-    });
+    const upBtn = this.createSpinButton('▲', () => step(1));
+    const downBtn = this.createSpinButton('▼', () => step(-1));
 
     group.appendChild(upBtn);
     group.appendChild(input);

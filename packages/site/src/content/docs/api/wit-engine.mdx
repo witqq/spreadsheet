@@ -114,7 +114,7 @@ See [Per-Cell Styling](/guides/styling/) for `CellStyle` properties, borders, al
 | `getFilteredRowCount` | `() => number` | Number of visible rows after filtering |
 | `getFilterEngine` | `() => FilterEngine` | Access FilterEngine |
 | `openFilterPanel` | `(col) => void` | Open filter panel UI for column |
-| `closeFilterPanel` | `() => void` | Close filter panel |
+| `closeFilterPanel` | `() => void` | Close the filter panel and return keyboard input if the panel owned it |
 | `isFilterPanelOpen` | `boolean` (getter) | Whether filter panel is open |
 
 ## Merging
@@ -189,7 +189,8 @@ Access via `engine.getContextMenuManager()`:
 
 | Method | Signature | Description |
 |---|---|---|
-| `focus` | `() => void` | [Resume editing](/guides/editing/#preserving-input) or focus the grid if no draft is open |
+| `focus` | `() => void` | [Resume editing](/guides/editing/#preserving-input) in the active editor or focus the grid |
+| `hasPanelFocus` | `readonly boolean` | A context menu or filter panel owns keyboard input, even outside the grid container |
 | `getInlineEditor` | `() => InlineEditor \| null` | Access InlineEditor |
 
 ## Render Layers

@@ -72,6 +72,9 @@ export interface CellEditor {
   /** Whether the editor is currently open. */
   readonly isOpen: boolean;
 
+  /** Current keyboard control for returning from a temporary grid panel. */
+  readonly keyboardTarget?: HTMLElement | null;
+
   /** Row being edited (valid when isOpen). */
   readonly editingRow: number;
 

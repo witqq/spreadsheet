@@ -50,7 +50,7 @@ If a collaborator inserts a row above an open draft, the hosted grid keeps the d
 
 If a sort moves the edited row, the draft follows that record. After a successful edit, Tab moves to the next column of the edited row and Enter moves down from its current position. When the input no longer fits over the cell, it stays inside the grid with a row and column label. A dash in place of the row number means the row has no visible address. If a local grid replaces the record or denies editing, copy your draft before pressing Escape. A filtered row can be edited again when it becomes visible.
 
-To resume typing from a toolbar, call `engine.focus()`. The editor keeps its current selection. If there is no draft, the grid receives keyboard focus.
+To resume typing from a toolbar, call `engine.focus()`. The inline editor keeps its current selection. For a registered editor, the engine returns to the current keyboard control. For example, if a filter interrupts minute entry, the next digit edits the selected minutes. The arrow keys adjust the displayed value in that field. Otherwise the grid receives keyboard focus.
 
 ```ts
 import { SpreadsheetEngine } from '@witqq/spreadsheet';
@@ -153,7 +153,7 @@ type EditorCloseReason = 'enter' | 'shift-enter' | 'tab' | 'shift-tab' | 'escape
 - `shift-tab` — User pressed Shift+Tab (commits value, moves to previous cell)
 - `escape` — User pressed Escape (cancels edit, restores original)
 - `blur` — A click elsewhere in the grid commits the value. Moving focus to an external field can leave a draft open.
-- `scroll` — Scrolling commits the value unless the editor uses `keepOnScroll`.
+- `scroll` — Scrolling attempts to commit the value unless the editor uses `keepOnScroll`. A menu, filter or external field that already owns keyboard input keeps it, even if the change is refused.
 - `programmatic` — Closed by code via API call
 
 ## API Reference

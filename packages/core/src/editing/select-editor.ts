@@ -100,9 +100,10 @@ export class SelectEditor extends BaseOverlayEditor {
 
     this.renderOptionsList();
     this.overlay.appendChild(this.listContainer);
+  }
 
-    // Focus search input after overlay is attached
-    setTimeout(() => this.searchInput?.focus(), 0);
+  override get keyboardTarget(): HTMLElement | null {
+    return this.searchInput ?? super.keyboardTarget;
   }
 
   protected onKeyDown(e: KeyboardEvent): void {

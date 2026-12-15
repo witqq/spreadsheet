@@ -273,8 +273,12 @@ export class InlineEditor {
       const field = this.textarea;
       const allowed = this.hooks.beforeCommit?.(this.input!,reason);
       if (field !== this.textarea) return false;
+      // A refused background commit must not take input from the current
+      // control. Reporting validity can also move focus to this textarea.
+      const active = field.ownerDocument.activeElement;
+      const retainFocus = active === field || active === field.ownerDocument.body;
       if (allowed === false) {
-        this.textarea.focus({preventScroll:true});
+        if (retainFocus) this.focus();
         this.positionTextarea();
         return false;
       }
@@ -282,9 +286,9 @@ export class InlineEditor {
       // write needs the original record and a currently editable target.
       if (allowed !== 'handled') {
         if (!this.canWriteTarget()) {
-          this.focus();
+          if (retainFocus) this.focus();
           this.positionTextarea();
-          const message = this.config.unavailableMessage?.();
+          const message = retainFocus && this.config.unavailableMessage?.();
           if (message) {
             field.setCustomValidity(message);
             field.reportValidity();

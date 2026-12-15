@@ -686,9 +686,9 @@ export class HostedSpreadsheet {
     const editor = this.grid.getInlineEditor();
     const address = editor?.isEditing && this.draftAddress;
     const active = this.container.ownerDocument.activeElement;
-    const menuFocused = this.grid.getContextMenuManager()?.hasFocus ?? false;
-    const focused = menuFocused || this.container.contains(active);
-    const caret = address && focused && (menuFocused || active instanceof HTMLTextAreaElement)
+    const panelFocused = this.grid.hasPanelFocus;
+    const focused = panelFocused || this.container.contains(active);
+    const caret = address && focused && (panelFocused || active instanceof HTMLTextAreaElement)
       ? editor.draftSelection : undefined;
     const scroll = this.grid.getScrollManager();
     return {

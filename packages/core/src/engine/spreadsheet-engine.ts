@@ -204,7 +204,15 @@ export class SpreadsheetEngine {
   private autoRowSizeManager: AutoRowSizeManager | null = null;
   private columnStretchManager: ColumnStretchManager | null = null;
   private cellEditorRegistry: CellEditorRegistry = new CellEditorRegistry();
-  private activeOverlayEditor: CellEditor | null = null;
+  // Editors are reused by the registry. Bind callbacks to one opening, not
+  // just the editor object or the current occupant of a logical row.
+  private activeOverlay: {
+    editor: CellEditor;
+    row: number;
+    col: number;
+    physicalRow: number;
+    target?: HTMLElement;
+  } | null = null;
   /** Guard against infinite measure→render→measure loops. */
   private _inAutoMeasure = false;
   private readonly plugins = new Map<string, SpreadsheetPlugin>();
@@ -760,8 +768,8 @@ export class SpreadsheetEngine {
       if (!this.inlineEditor.commitAndClose('blur')) { event.originalEvent.preventDefault(); return; }
     }
     // Close overlay editor (date picker, etc.) on grid click
-    if (this.activeOverlayEditor?.isOpen) {
-      this.activeOverlayEditor.close('blur');
+    if (this.activeOverlay?.editor.isOpen) {
+      this.activeOverlay.editor.close('blur');
     }
 
     const { region, row, col, shiftKey, ctrlKey } = event;
@@ -928,9 +936,11 @@ export class SpreadsheetEngine {
     reason: EditorCloseReason,
     origin = this.selectionManager.getSelection().activeCell,
   ): void {
-    // Refocus scroll container for keyboard events
-    if (this.scrollManager) {
-      this.scrollManager.getElement().focus();
+    // A scroll can finish editing while a menu, filter or external field
+    // owns the keyboard. Only replace focus lost with the removed editor.
+    const grid = this.scrollManager?.getElement();
+    if (grid && grid.ownerDocument.activeElement === grid.ownerDocument.body) {
+      grid.focus({ preventScroll: true });
     }
 
     const { row, col } = origin;
@@ -1010,8 +1020,8 @@ export class SpreadsheetEngine {
     if (this.inlineEditor?.isEditing) {
       if (!this.inlineEditor.commitAndClose('programmatic')) return;
     }
-    if (this.activeOverlayEditor?.isOpen) {
-      this.activeOverlayEditor.close('programmatic');
+    if (this.activeOverlay?.editor.isOpen) {
+      this.activeOverlay.editor.close('programmatic');
     }
 
     const visibleCols = this.config.columns.filter((c) => !c.hidden);
@@ -1046,13 +1056,21 @@ export class SpreadsheetEngine {
         frozenColumns: this.config.frozenColumns ?? 0,
       };
 
-      const closeFn = (reason: EditorCloseReason) => {
-        this.activeOverlayEditor = null;
-        this.handleEditorClose(reason);
-      };
-
-      this.activeOverlayEditor = editor;
-      editor.open(context, this.commitEditorValue, closeFn);
+      const opening: NonNullable<typeof this.activeOverlay> = { editor, row, col, physicalRow: physRow };
+      this.activeOverlay = opening;
+      editor.open(context, (targetRow, targetCol, oldValue, newValue) => {
+        if (this.activeOverlay !== opening || targetRow !== row || targetCol !== col) return;
+        if (!this.isCellEditable(row, col) || this.dataView.getPhysicalRow(row) !== physRow) return;
+        this.commitEditorValue(row, col, oldValue, newValue);
+      }, reason => {
+        if (this.activeOverlay !== opening) return;
+        this.activeOverlay = null;
+        this.handleEditorClose(reason, { row, col });
+      });
+      const target = container.ownerDocument.activeElement;
+      if (target instanceof HTMLElement && container.contains(target) && target !== context.scrollContainer) {
+        opening.target = target;
+      }
     } else {
       // Fallback: InlineEditor (textarea)
       this.inlineEditor?.open(row, col);
@@ -1226,8 +1244,8 @@ export class SpreadsheetEngine {
     inlineEditor?.destroy();
 
     // Destroy cell editor registry (all registered editors)
+    this.activeOverlay = null;
     this.cellEditorRegistry.destroy();
-    this.activeOverlayEditor = null;
 
     // Destroy filter panel
     if (this.filterPanel) {
@@ -1771,8 +1789,28 @@ export class SpreadsheetEngine {
 
   /** Resume the open draft, or return keyboard input to the grid. */
   focus(): void {
-    if (this.inlineEditor?.isEditing) this.inlineEditor.focus();
-    else this.getScrollContainer()?.focus({ preventScroll: true });
+    if (this.inlineEditor?.isEditing) return this.inlineEditor.focus();
+    const overlay = this.activeOverlay;
+    if (overlay?.editor.isOpen) {
+      const target = overlay.editor.keyboardTarget ?? overlay.target;
+      if (target?.isConnected) {
+        // Some controls select their whole value on focus. A temporary
+        // panel should leave the caret where the user was editing.
+        const input = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ? target : null;
+        const start = input?.selectionStart;
+        const end = input?.selectionEnd;
+        const direction = input?.selectionDirection;
+        target.focus({ preventScroll: true });
+        if (target.ownerDocument.activeElement === target) {
+          if (input && start != null && end != null) input.setSelectionRange(start, end, direction ?? 'none');
+          return;
+        }
+      }
+      // A custom editor may have removed the control that received focus.
+      // Do not leave an unreachable dialog blocking grid keyboard commands.
+      this.discardOverlay();
+    }
+    this.getScrollContainer()?.focus({ preventScroll: true });
   }
 
   getInlineEditor(): InlineEditor | null {
@@ -1781,7 +1819,7 @@ export class SpreadsheetEngine {
 
   /** Whether an inline or overlay editor is open on the current grid. */
   get isEditing(): boolean {
-    return !!(this.inlineEditor?.isEditing || this.activeOverlayEditor?.isOpen);
+    return !!(this.inlineEditor?.isEditing || this.activeOverlay?.editor.isOpen);
   }
 
   // Change Tracking API
@@ -1924,6 +1962,10 @@ export class SpreadsheetEngine {
       );
     }
     const editor = this.inlineEditor;
+    const overlay = this.activeOverlay;
+    if (overlay && (overlay.row >= visibleRows || this.dataView.getPhysicalRow(overlay.row) !== overlay.physicalRow)) {
+      this.discardOverlay();
+    }
     const row = editor?.refreshRow();
     if (editor && row !== undefined) {
       // The active cell anchors subsequent Enter/Tab navigation. Keep a
@@ -2001,7 +2043,7 @@ export class SpreadsheetEngine {
         const b = after[i];
         return a.operator !== b.operator || a.value !== b.value || a.valueTo !== b.valueTo ||
           a.values?.length !== b.values?.length || a.values?.some((value,j) => value !== b.values?.[j]);
-      })) this.filterPanel?.close();
+      })) this.closeFilterPanel();
     }
     this.applyFilterAndSortToDataView();
     this.emitFilterChange();
@@ -2026,7 +2068,14 @@ export class SpreadsheetEngine {
 
   /** Close the filter panel if open. */
   closeFilterPanel(): void {
+    const restore = this.filterPanel?.hasFocus;
     this.filterPanel?.close();
+    if (restore) this.focus();
+  }
+
+  /** A floating panel can own grid input outside the grid container. */
+  get hasPanelFocus(): boolean {
+    return !!(this.filterPanel?.hasFocus || this.contextMenuManager?.hasFocus);
   }
 
   /** Whether the filter panel is currently open. */
@@ -2489,7 +2538,18 @@ export class SpreadsheetEngine {
     if (this.renderScheduler) this.renderScheduler.requestRender();
   }
 
+  private discardOverlay(): void {
+    const opening = this.activeOverlay;
+    if (!opening) return;
+    // Invalidate callbacks before close, including custom commit-on-close editors.
+    this.activeOverlay = null;
+    opening.editor.close('programmatic');
+    this.handleEditorClose('programmatic');
+  }
+
   private invalidateRowTargets(first = 0, end = Infinity): void {
+    const overlay = this.activeOverlay;
+    if (overlay && overlay.physicalRow >= first && overlay.physicalRow < end) this.discardOverlay();
     this.inlineEditor?.invalidateRows(first, end);
     this.eventTranslator?.invalidateRows(first, end);
     this.contextMenuManager?.invalidateRows(first, end);

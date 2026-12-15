@@ -143,8 +143,7 @@ export class ContextMenuManager {
     if (!root) return;
     const current = (item: ContextMenuItem) => this.items.get(item.id) === item;
     if (root.focusedIndex >= 0 ? !current(root.items[root.focusedIndex]) : !root.items.some(current)) {
-      if (this.hasFocus) this.returnToGrid();
-      else this.close();
+      this.dismissInvalidMenu();
       return;
     }
     this.refreshAvailability();
@@ -178,7 +177,7 @@ export class ContextMenuManager {
     if (!ctx) return;
     const replaced = (row: number) => row >= start && row < endExclusive;
     if ((ctx.physicalRow !== undefined && replaced(ctx.physicalRow)) ||
-        ctx.clipboardRange?.physicalRows.some(replaced)) this.close();
+        ctx.clipboardRange?.physicalRows.some(replaced)) this.dismissInvalidMenu();
   }
 
   /** Update theme for runtime theme switching. */
@@ -484,8 +483,7 @@ export class ContextMenuManager {
       // open panel. Leave its parent ready to open the current choices.
       if (!hasVisibleRow) {
         if (depth > 0) this.closeSubmenusFrom(depth);
-        else if (this.hasFocus) this.returnToGrid();
-        else this.close();
+        else this.dismissInvalidMenu();
         break;
       }
     }
@@ -558,6 +556,11 @@ export class ContextMenuManager {
     if (el) {
       el.style.backgroundColor = this.theme.colors.hoverRowBackground;
     }
+  }
+
+  private dismissInvalidMenu(): void {
+    if (this.hasFocus) this.returnToGrid();
+    else this.close();
   }
 
   private returnToGrid(): void {
