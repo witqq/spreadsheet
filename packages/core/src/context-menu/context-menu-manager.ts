@@ -9,6 +9,7 @@
  * Supports recursive submenus with keyboard navigation and empty menu prevention.
  */
 
+import { mountPanel } from '../renderer/floating-panel';
 import type { EventBus } from '../events/event-bus';
 import type { ClipboardRange } from '../clipboard/clipboard-manager';
 import type { GridMouseEvent } from '../events/event-types';
@@ -52,6 +53,7 @@ export interface ContextMenuManagerConfig {
 
 interface MenuLevel {
   element: HTMLDivElement;
+  unmount: () => void;
   items: ContextMenuItem[];
   focusedIndex: number;
 }
@@ -80,7 +82,6 @@ export class ContextMenuManager {
   private menuStack: MenuLevel[] = [];
   private currentContext: MenuActionContext | null = null;
   private rowRevision = 0;
-  private outsideClickTimer: ReturnType<typeof setTimeout> | null = null;
   private submenuOpenTimer: ReturnType<typeof setTimeout> | null = null;
   private submenuCloseTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -171,14 +172,8 @@ export class ContextMenuManager {
     if (this.menuStack.length === 0) return;
 
     this.menuStack[0].element.removeEventListener('keydown', this.handleKeyDown);
-    document.removeEventListener('mousedown', this.handleOutsideClick);
-
-    for (const level of this.menuStack) {
-      if (level.element.parentNode) {
-        level.element.parentNode.removeChild(level.element);
-      }
-    }
-
+    this.container.ownerDocument.removeEventListener('pointerdown', this.handleOutsideClick, true);
+    for (const level of this.menuStack) level.unmount();
     this.menuStack = [];
     this.currentContext = null;
   }
@@ -190,10 +185,6 @@ export class ContextMenuManager {
   }
 
   private clearTimers(): void {
-    if (this.outsideClickTimer !== null) {
-      clearTimeout(this.outsideClickTimer);
-      this.outsideClickTimer = null;
-    }
     if (this.submenuOpenTimer !== null) {
       clearTimeout(this.submenuOpenTimer);
       this.submenuOpenTimer = null;
@@ -256,20 +247,18 @@ export class ContextMenuManager {
     if (visibleItems.length === 0) return;
 
     const rootElement = this.buildMenuPanel(visibleItems, ctx, 0);
-    this.container.appendChild(rootElement);
-
-    this.menuStack.push({ element: rootElement, items: visibleItems, focusedIndex: -1 });
-
-    this.positionMenuAtPoint(rootElement, event.originalEvent.clientX, event.originalEvent.clientY);
-
+    const origin = this.container.getBoundingClientRect();
+    const dx = event.originalEvent.clientX - origin.left;
+    const dy = event.originalEvent.clientY - origin.top;
+    const unmount = mountPanel(this.container, rootElement, () => {
+      const rect = this.container.getBoundingClientRect();
+      return { x: rect.left + dx, y: rect.top + dy, above: rect.top + dy };
+    });
+    this.menuStack.push({ element: rootElement, unmount, items: visibleItems, focusedIndex: -1 });
     rootElement.setAttribute('tabindex', '-1');
-    rootElement.focus();
+    rootElement.focus({ preventScroll: true });
     rootElement.addEventListener('keydown', this.handleKeyDown);
-
-    this.outsideClickTimer = setTimeout(() => {
-      this.outsideClickTimer = null;
-      document.addEventListener('mousedown', this.handleOutsideClick);
-    }, 0);
+    this.container.ownerDocument.addEventListener('pointerdown', this.handleOutsideClick, true);
   };
 
   private regionToMenuContext(region: string): MenuContext | null {
@@ -319,7 +308,6 @@ export class ContextMenuManager {
 
   private styleMenu(el: HTMLDivElement): void {
     const s = el.style;
-    s.position = 'absolute';
     s.zIndex = '100';
     s.margin = '0';
     s.backgroundColor = this.theme.colors.background;
@@ -328,9 +316,8 @@ export class ContextMenuManager {
     s.boxShadow = '0 2px 8px rgba(0,0,0,0.15)';
     s.padding = '4px 0';
     s.boxSizing = 'border-box';
-    s.minWidth = 'min(180px, 100%)';
-    s.maxWidth = '100%';
-    s.maxHeight = '100%';
+    s.minWidth = 'min(180px, calc(100vw - 12px))';
+    s.width = 'max-content';
     s.overflow = 'auto';
     s.overscrollBehavior = 'contain';
     s.outline = 'none';
@@ -355,6 +342,10 @@ export class ContextMenuManager {
     s.display = 'flex';
     s.alignItems = 'center';
     s.padding = '6px 12px';
+    s.boxSizing = 'border-box';
+    if (this.container.ownerDocument.defaultView?.matchMedia?.('(pointer: coarse)').matches) {
+      s.minHeight = '44px';
+    }
     s.cursor = disabled ? 'default' : 'pointer';
     s.opacity = disabled ? '0.4' : '1';
     s.gap = '8px';
@@ -370,6 +361,7 @@ export class ContextMenuManager {
     const labelSpan = document.createElement('span');
     labelSpan.textContent = item.label;
     labelSpan.style.flex = '1';
+    labelSpan.style.overflowWrap = 'anywhere';
     row.appendChild(labelSpan);
 
     if (hasSubmenu) {
@@ -446,6 +438,7 @@ export class ContextMenuManager {
 
   private openSubmenu(parentDepth: number, itemIndex: number): void {
     if (!this.currentContext) return;
+    this.clearTimers();
 
     const parentLevel = this.menuStack[parentDepth];
     if (!parentLevel) return;
@@ -461,11 +454,12 @@ export class ContextMenuManager {
 
     const childDepth = parentDepth + 1;
     const childPanel = this.buildMenuPanel(visibleChildren, this.currentContext, childDepth);
-    this.container.appendChild(childPanel);
-
-    this.positionSubmenu(childPanel, parentLevel.element, itemIndex);
-
-    this.menuStack.push({ element: childPanel, items: visibleChildren, focusedIndex: -1 });
+    const unmount = mountPanel(this.container, childPanel, () => {
+      const parent = parentLevel.element.getBoundingClientRect();
+      const item = parentLevel.element.querySelector(`[data-index="${itemIndex}"]`);
+      return { x: parent.right, y: item?.getBoundingClientRect().top ?? parent.top, leftOf: parent.left };
+    });
+    this.menuStack.push({ element: childPanel, unmount, items: visibleChildren, focusedIndex: -1 });
 
     // Prevent submenu from stealing focus from root menu
     childPanel.addEventListener('mousedown', (e) => {
@@ -488,65 +482,8 @@ export class ContextMenuManager {
 
   private closeSubmenusFrom(depth: number): void {
     while (this.menuStack.length > depth) {
-      const level = this.menuStack.pop()!;
-      if (level.element.parentNode) {
-        level.element.parentNode.removeChild(level.element);
-      }
+      this.menuStack.pop()!.unmount();
     }
-  }
-
-  private positionMenuAtPoint(menuEl: HTMLDivElement, clientX: number, clientY: number): void {
-    const containerRect = this.container.getBoundingClientRect();
-    let x = clientX - containerRect.left;
-    let y = clientY - containerRect.top;
-
-    const menuRect = menuEl.getBoundingClientRect();
-    const menuWidth = menuRect.width;
-    const menuHeight = menuRect.height;
-
-    if (x + menuWidth > containerRect.width) {
-      x = containerRect.width - menuWidth;
-    }
-    if (y + menuHeight > containerRect.height) {
-      y = containerRect.height - menuHeight;
-    }
-    if (x < 0) x = 0;
-    if (y < 0) y = 0;
-
-    menuEl.style.left = `${x}px`;
-    menuEl.style.top = `${y}px`;
-  }
-
-  private positionSubmenu(
-    submenuEl: HTMLDivElement,
-    parentEl: HTMLDivElement,
-    itemIndex: number,
-  ): void {
-    const containerRect = this.container.getBoundingClientRect();
-    const parentRect = parentEl.getBoundingClientRect();
-    const itemEl = parentEl.querySelector(`[data-index="${itemIndex}"]`) as HTMLElement | null;
-
-    const submenuRect = submenuEl.getBoundingClientRect();
-
-    // Default: right of parent, aligned with parent item top
-    let x = parentRect.right - containerRect.left;
-    let y = itemEl
-      ? itemEl.getBoundingClientRect().top - containerRect.top
-      : parentRect.top - containerRect.top;
-
-    // If not enough space on right, position to the left
-    if (x + submenuRect.width > containerRect.width) {
-      x = parentRect.left - containerRect.left - submenuRect.width;
-    }
-
-    if (y + submenuRect.height > containerRect.height) {
-      y = containerRect.height - submenuRect.height;
-    }
-    if (x < 0) x = 0;
-    if (y < 0) y = 0;
-
-    submenuEl.style.left = `${x}px`;
-    submenuEl.style.top = `${y}px`;
   }
 
   private setFocused(depth: number, index: number): void {
@@ -568,6 +505,11 @@ export class ContextMenuManager {
     }
   }
 
+  private returnToGrid(): void {
+    this.close();
+    this.engine.focus();
+  }
+
   private executeItem(depth: number, index: number): void {
     const level = this.menuStack[depth];
     if (!level) return;
@@ -584,7 +526,19 @@ export class ContextMenuManager {
     if (!item.action) return;
 
     const ctx = this.currentContext;
-    this.close();
+    // A command can reorder or replace rows. Resolve the draft while its
+    // coordinates are still valid. The commit itself may invalidate this menu.
+    const editor = this.engine.getInlineEditor();
+    if (editor?.isEditing) {
+      const committed = editor.commitAndClose('blur');
+      if (ctx !== this.currentContext) return;
+      if (!committed || item.isDisabled?.(ctx)) {
+        this.returnToGrid();
+        return;
+      }
+    }
+    // A command may move focus to its own input, so restore the grid first.
+    this.returnToGrid();
     item.action(ctx);
   }
 
@@ -595,6 +549,7 @@ export class ContextMenuManager {
   private handleKeyDown = (e: KeyboardEvent): void => {
     const depth = this.activeDepth;
     if (depth < 0) return;
+    if (e.key.startsWith('Arrow') || e.key === 'Enter' || e.key === 'Escape') this.clearTimers();
 
     switch (e.key) {
       case 'Escape':
@@ -603,7 +558,7 @@ export class ContextMenuManager {
         if (depth > 0) {
           this.closeSubmenusFrom(depth);
         } else {
-          this.close();
+          this.returnToGrid();
         }
         break;
       case 'ArrowDown':
@@ -681,7 +636,7 @@ export class ContextMenuManager {
 
   private handleOutsideClick = (e: MouseEvent): void => {
     for (const level of this.menuStack) {
-      if (level.element.contains(e.target as Node)) return;
+      if (e.composedPath().includes(level.element)) return;
     }
     this.close();
   };

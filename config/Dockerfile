@@ -32,6 +32,7 @@ COPY packages/plugins/ packages/plugins/
 COPY packages/server/ packages/server/
 COPY packages/demo/ packages/demo/
 COPY packages/site/ packages/site/
+COPY scripts/declarations.ts scripts/
 COPY tsconfig*.json ./
 ARG BUILD_TIME=unknown
 RUN npm run build

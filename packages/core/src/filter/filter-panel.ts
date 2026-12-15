@@ -4,11 +4,10 @@
 /**
  * FilterPanel — DOM overlay for column filtering.
  *
- * Positioned absolutely over the scroll container. Shows operator selector,
- * value input, and Apply/Clear buttons. Dismissed on Escape or outside click.
- * Follows the InlineEditor positioning pattern.
+ * Anchored to the header, sized to the visible viewport. Dismissed on Escape or outside input.
  */
 
+import { mountPanel } from '../renderer/floating-panel';
 import type { LayoutEngine } from '../renderer/layout-engine';
 import type { ScrollManager } from '../renderer/scroll-manager';
 import type { SpreadsheetTheme } from '../themes/theme-types';
@@ -20,6 +19,8 @@ export interface FilterPanelConfig {
   scrollContainer: HTMLElement;
   layoutEngine: LayoutEngine;
   scrollManager: ScrollManager;
+  frozenColumns?: number;
+  onReturnFocus?: () => void;
   theme: SpreadsheetTheme;
   onApply: (col: number, operator: FilterOperator, value: string, valueTo?: string) => void;
   onClear: (col: number) => void;
@@ -46,6 +47,7 @@ export class FilterPanel {
   private panel: HTMLDivElement | null = null;
   private _isOpen = false;
   private _currentCol = -1;
+  private unmount?: () => void;
   private outsideClickHandler: ((e: MouseEvent) => void) | null = null;
   private escapeHandler: ((e: KeyboardEvent) => void) | null = null;
   private locale: ResolvedLocale | null = null;
@@ -111,30 +113,34 @@ export class FilterPanel {
     } else {
       this.buildContent(current, true);
     }
-    this.positionPanel(col);
-
-    this.config.container.appendChild(this.panel);
-
-    // Dismiss handlers
-    this.outsideClickHandler = (e: MouseEvent) => {
-      if (this.panel && !this.panel.contains(e.target as Node)) {
-        this.close();
-      }
+    const { container, layoutEngine, scrollContainer } = this.config;
+    const doc = container.ownerDocument;
+    const panel = this.panel;
+    panel.tabIndex = -1;
+    panel.style.width = Math.max(232, Math.min(320, layoutEngine.getColumnWidth(col))) + 'px';
+    this.unmount = mountPanel(container, panel, () => {
+      const host = scrollContainer.getBoundingClientRect();
+      const scroll = col < (this.config.frozenColumns ?? 0) ? 0 : scrollContainer.scrollLeft;
+      const columnX = host.left + layoutEngine.rowNumberWidth + layoutEngine.getColumnX(col) - scroll;
+      const x = Math.max(host.left, Math.min(columnX, host.right - panel.offsetWidth));
+      return { x, y: host.top + layoutEngine.headerHeight, above: host.top };
+    });
+    this.outsideClickHandler = e => {
+      if (!e.composedPath().includes(panel)) this.close();
     };
-    // Delay to avoid the opening click triggering close
-    const outside = this.outsideClickHandler;
-    setTimeout(() => {
-      if (this.outsideClickHandler === outside) document.addEventListener('mousedown', outside);
-    }, 0);
-
+    doc.addEventListener('pointerdown', this.outsideClickHandler, true);
     this.escapeHandler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         this.close();
       }
     };
-    document.addEventListener('keydown', this.escapeHandler);
+    doc.addEventListener('keydown', this.escapeHandler);
 
-    // Focus the value input
+    // A touch user chooses the field before bringing up the keyboard.
+    if (doc.defaultView?.matchMedia?.('(pointer: coarse)').matches) {
+      panel.focus({ preventScroll: true });
+      return;
+    }
     const input = this.panel.querySelector<HTMLInputElement>('.wit-filter-value')!;
     const focus = input.style.display === 'none' ? this.panel.querySelector('select') : input;
     focus?.focus({preventScroll:true});
@@ -145,20 +151,25 @@ export class FilterPanel {
     if (!this._isOpen) return;
 
     if (this.outsideClickHandler) {
-      document.removeEventListener('mousedown', this.outsideClickHandler);
+      this.config.container.ownerDocument.removeEventListener('pointerdown', this.outsideClickHandler, true);
       this.outsideClickHandler = null;
     }
     if (this.escapeHandler) {
-      document.removeEventListener('keydown', this.escapeHandler);
+      this.config.container.ownerDocument.removeEventListener('keydown', this.escapeHandler);
       this.escapeHandler = null;
     }
 
-    if (this.panel && this.panel.parentElement) {
-      this.panel.parentElement.removeChild(this.panel);
-    }
+    this.unmount?.();
+    this.unmount = undefined;
     this.panel = null;
     this._isOpen = false;
     this._currentCol = -1;
+  }
+
+  private returnToGrid(): void {
+    this.close();
+    if (this.config.onReturnFocus) this.config.onReturnFocus();
+    else this.config.scrollContainer.focus({ preventScroll: true });
   }
 
   /** Destroy the panel and remove event listeners. */
@@ -251,11 +262,12 @@ export class FilterPanel {
       const op = options.find(o => o.value === select.value)?.value;
       const unchanged = skipUnchanged && !preserve && op === currentOperator && valueInput.value === currentValue &&
         (op !== 'between' || valueToInput.value === currentUpper);
+      const col = this._currentCol;
+      this.returnToGrid();
       if (op && !unchanged) {
-        this.config.onApply(this._currentCol, op, valueInput.value,
+        this.config.onApply(col, op, valueInput.value,
           op === 'between' ? valueToInput.value || undefined : undefined);
       }
-      this.close();
     });
 
     const clearBtn = document.createElement('button');
@@ -263,8 +275,9 @@ export class FilterPanel {
     clearBtn.className = 'wit-filter-clear';
     clearBtn.textContent = this.locale?.filter?.clear ?? 'Clear';
     clearBtn.addEventListener('click', () => {
-      this.config.onClear(this._currentCol);
-      this.close();
+      const col = this._currentCol;
+      this.returnToGrid();
+      this.config.onClear(col);
     });
 
     btnContainer.appendChild(applyBtn);
@@ -272,7 +285,8 @@ export class FilterPanel {
 
     // Enter key applies filter
     const handleEnter = (e: KeyboardEvent) => {
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
         applyBtn.click();
       }
     };
@@ -282,7 +296,8 @@ export class FilterPanel {
     // Stop event propagation to prevent grid keyboard handling, but allow Escape to close
     this.panel.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        this.close();
+        e.preventDefault();
+        this.returnToGrid();
       }
       e.stopPropagation();
     });
@@ -293,41 +308,12 @@ export class FilterPanel {
     this.panel.appendChild(btnContainer);
   }
 
-  private positionPanel(col: number): void {
-    if (!this.panel) return;
-
-    const layout = this.config.layoutEngine;
-    const scroll = this.config.scrollManager;
-
-    // Compute column header position
-    let colX = layout.rowNumberWidth;
-    for (let i = 0; i < col; i++) {
-      colX += layout.getColumnWidth(i);
-    }
-    const colWidth = layout.getColumnWidth(col);
-    const headerHeight = layout.headerHeight;
-
-    // Viewport-relative position (subtract scroll offset)
-    const left = colX - scroll.scrollX;
-    const top = headerHeight;
-
-    // Keep room for both bounds and localized action labels.
-    const panelWidth = Math.max(colWidth, 232);
-
-    this.panel.style.left = `clamp(0px, ${left}px, 100% - ${panelWidth}px)`;
-    this.panel.style.maxHeight = `calc(100% - ${top}px)`;
-    this.panel.style.top = `${top}px`;
-    this.panel.style.width = `${panelWidth}px`;
-  }
-
   private applyStyles(): void {
     if (!this.panel) return;
     const theme = this.config.theme;
 
     Object.assign(this.panel.style, {
-      position: 'absolute',
       zIndex: '30',
-      maxWidth: '100%',
       boxSizing: 'border-box',
       overflow: 'auto',
       overscrollBehavior: 'contain',
@@ -397,6 +383,9 @@ export class FilterPanel {
       }
       .wit-filter-apply:hover {
         filter: brightness(1.1) !important;
+      }
+      @media (pointer: coarse) {
+        .wit-filter-panel :is(input, select, button) { min-height: 44px; font-size: max(16px, 1em); }
       }
     `;
     this.panel.appendChild(style);

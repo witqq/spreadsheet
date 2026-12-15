@@ -737,7 +737,7 @@ export class HostedSpreadsheet {
     // A draft can stay open while the user types elsewhere. A progressive
     // reload may also have yielded focus to another control since capture.
     const active = document.activeElement;
-    const restoreFocus = state.focused && (!active || active === document.body || this.container.contains(active));
+    const restoreFocus = state.focused && (!active || active === document.body || active === grid.getScrollContainer());
     this.restoreSelection(state);
     const scroll = grid.getScrollManager();
     if (scroll && (scroll.scrollX !== state.scroll.x || scroll.scrollY !== state.scroll.y)) {
@@ -763,7 +763,7 @@ export class HostedSpreadsheet {
         this.options.onDetachedDraft?.(draft);
       }
     } else if (restoreFocus) {
-      grid.getScrollContainer()?.focus({ preventScroll: true });
+      grid.focus();
     }
   }
 

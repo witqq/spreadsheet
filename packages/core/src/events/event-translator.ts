@@ -94,14 +94,8 @@ export class EventTranslator {
   private frozenColumns = 0;
 
   // Touch gesture state
-  private touchStartX = 0;
-  private touchStartY = 0;
-  private touchStartTime = 0;
-  private isTouchScrolling = false;
-  private lastTapTime = 0;
-  private lastTapX = 0;
-  private lastTapY = 0;
-  private nativeContextMenuShown = false;
+  private touch?: { id: number; x: number; y: number; time: number; hit: HitTestResult; physicalRow: number; invalid?: boolean };
+  private lastTap?: { x: number; y: number; time: number; row: number; col: number; physicalRow: number; hitZone?: string };
 
   private static readonly TAP_THRESHOLD = 10;
   private static readonly TAP_MAX_DURATION = 300;
@@ -144,7 +138,8 @@ export class EventTranslator {
     // Touch events for mobile/tablet
     el.addEventListener('touchstart', this.handleTouchStart, { passive: true });
     el.addEventListener('touchmove', this.handleTouchMove, { passive: true });
-    el.addEventListener('touchend', this.handleTouchEnd);
+    el.addEventListener('touchend', this.handleTouchEnd, { passive: false });
+    el.addEventListener('touchcancel', this.cancelTouch);
 
     // Prevent pinch-zoom and double-tap zoom, allow pan scroll
     el.style.touchAction = 'pan-x pan-y';
@@ -173,6 +168,8 @@ export class EventTranslator {
     el.removeEventListener('touchstart', this.handleTouchStart);
     el.removeEventListener('touchmove', this.handleTouchMove);
     el.removeEventListener('touchend', this.handleTouchEnd);
+    el.removeEventListener('touchcancel', this.cancelTouch);
+    this.cancelTouch();
   }
 
   /**
@@ -398,12 +395,15 @@ export class EventTranslator {
   }
 
   private handleMouseDown = (e: MouseEvent): void => {
+    // Secondary clicks belong to contextmenu. Activating a cell here can
+    // follow a link before the user has chosen any command.
+    if (e.button !== 0) return;
     const gridEvent = this.translateMouseEvent(e);
     this.eventBus.emit('gridMouseDown', gridEvent);
 
     // Focus the scroll container for keyboard events
     if (e.defaultPrevented) return;
-    this.scrollContainer.focus();
+    this.scrollContainer.focus({ preventScroll: true });
 
     // Dispatch public cellClick for cell-region clicks
     if (gridEvent.region === 'cell' && gridEvent.row >= 0 && gridEvent.col >= 0) {
@@ -433,6 +433,7 @@ export class EventTranslator {
   };
 
   private handleDblClick = (e: MouseEvent): void => {
+    if (e.button !== 0) return;
     const gridEvent = this.translateMouseEvent(e);
     if (gridEvent.region === 'cell' && gridEvent.row >= 0 && gridEvent.col >= 0) {
       this.emitCellDoubleClick(gridEvent);
@@ -449,62 +450,87 @@ export class EventTranslator {
   };
 
   private handleContextMenu = (e: MouseEvent): void => {
-    this.nativeContextMenuShown = true;
-    const gridEvent = this.translateMouseEvent(e);
+    if (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable=true]')) return;
     e.preventDefault();
-    this.eventBus.emit('gridContextMenu', gridEvent);
+    const contact = this.touch;
+    const target = contact && this.contactTarget(e);
+    this.cancelTouch();
+    // A native touch menu can arrive before release or after cancellation.
+    if (contact && !target || !contact && 'pointerType' in e && e.pointerType === 'touch') return;
+    this.eventBus.emit('gridContextMenu', { ...this.translateMouseEvent(e), ...target?.hit });
   };
 
   // --- Touch event handlers ---
 
-  private handleTouchStart = (e: TouchEvent): void => {
-    this.nativeContextMenuShown = false;
-    if (e.touches.length !== 1) {
-      this.isTouchScrolling = true;
-      return;
-    }
-    const touch = e.touches[0];
-    this.touchStartX = touch.clientX;
-    this.touchStartY = touch.clientY;
-    this.touchStartTime = Date.now();
-    this.isTouchScrolling = false;
+  private cancelTouch = (): void => {
+    this.touch = undefined;
+    this.lastTap = undefined;
   };
 
-  private handleTouchMove = (e: TouchEvent): void => {
-    if (this.isTouchScrolling || e.touches.length !== 1) return;
-    const touch = e.touches[0];
-    const dx = Math.abs(touch.clientX - this.touchStartX);
-    const dy = Math.abs(touch.clientY - this.touchStartY);
-    if (dx > EventTranslator.TAP_THRESHOLD || dy > EventTranslator.TAP_THRESHOLD) {
-      this.isTouchScrolling = true;
+  /** A replacement can reuse the same physical index during a hold. */
+  invalidateRows(first = 0, end = Infinity): void {
+    const replaced = (row: number) => row >= first && row < end;
+    if (this.touch && replaced(this.touch.physicalRow)) this.touch.invalid = true;
+    if (this.lastTap && replaced(this.lastTap.physicalRow)) this.lastTap = undefined;
+  }
+
+  private handleTouchStart = (e: TouchEvent): void => {
+    if (e.touches.length !== 1 ||
+        (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable=true]'))) {
+      this.cancelTouch();
+      return;
     }
+    const { identifier: id, clientX: x, clientY: y } = e.touches[0];
+    const rect = this.scrollContainer.getBoundingClientRect();
+    const hit = this.hitTest(x - rect.left, y - rect.top);
+    this.touch = { id, x, y, time: e.timeStamp, hit, physicalRow: this.dataView.getPhysicalRow(hit.row) };
+  };
+
+  private contactTarget(point: Touch | MouseEvent) {
+    const start = this.touch;
+    if (!start || start.invalid || ('identifier' in point && point.identifier !== start.id) ||
+        Math.abs(point.clientX - start.x) > EventTranslator.TAP_THRESHOLD ||
+        Math.abs(point.clientY - start.y) > EventTranslator.TAP_THRESHOLD) return;
+    const rect = this.scrollContainer.getBoundingClientRect();
+    const offsetX = point.clientX - rect.left;
+    const offsetY = point.clientY - rect.top;
+    const hit = this.hitTest(offsetX, offsetY);
+    if (hit.region !== start.hit.region || hit.hitZone !== start.hit.hitZone ||
+        hit.row !== start.hit.row || hit.col !== start.hit.col ||
+        this.dataView.getPhysicalRow(hit.row) !== start.physicalRow) return;
+    return { hit, offsetX, offsetY };
+  }
+
+  private handleTouchMove = (e: TouchEvent): void => {
+    if (this.touch && (e.touches.length !== 1 || !this.contactTarget(e.touches[0]))) this.touch.invalid = true;
   };
 
   private handleTouchEnd = (e: TouchEvent): void => {
-    if (this.isTouchScrolling) return;
-
-    const elapsed = Date.now() - this.touchStartTime;
+    const start = this.touch;
+    if (!start) return;
+    const point = !e.touches.length && e.changedTouches.length === 1 ? e.changedTouches[0] : undefined;
+    const target = point && this.contactTarget(point);
+    const previous = this.lastTap;
+    this.cancelTouch();
+    // Event timestamps measure contact, not time spent waiting for the UI thread.
+    const elapsed = e.timeStamp - start.time;
     const longPress = elapsed >= 550;
-    if (elapsed > EventTranslator.TAP_MAX_DURATION) {
-      const editing = e.target instanceof Element && e.target.closest('input, textarea, [contenteditable=true]');
-      if (!longPress || this.nativeContextMenuShown || editing) return;
+    if (!target || !point || elapsed < 0 || (elapsed > EventTranslator.TAP_MAX_DURATION && !longPress)) {
+      e.preventDefault();
+      return;
     }
-
-    const rect = this.scrollContainer.getBoundingClientRect();
-    const offsetX = this.touchStartX - rect.left;
-    const offsetY = this.touchStartY - rect.top;
-
-    // Check double-tap
-    const now = Date.now();
-    const isDoubleTap =
-      now - this.lastTapTime < EventTranslator.DOUBLE_TAP_INTERVAL &&
-      Math.abs(this.touchStartX - this.lastTapX) < EventTranslator.DOUBLE_TAP_DISTANCE &&
-      Math.abs(this.touchStartY - this.lastTapY) < EventTranslator.DOUBLE_TAP_DISTANCE;
+    const { hit, offsetX, offsetY } = target;
+    const isDoubleTap = previous && previous.hitZone === hit.hitZone &&
+      previous.physicalRow === start.physicalRow && hit.region === 'cell' &&
+      hit.row === previous.row && hit.col === previous.col &&
+      e.timeStamp - previous.time < EventTranslator.DOUBLE_TAP_INTERVAL &&
+      Math.abs(start.x - previous.x) < EventTranslator.DOUBLE_TAP_DISTANCE &&
+      Math.abs(start.y - previous.y) < EventTranslator.DOUBLE_TAP_DISTANCE;
 
     // Create synthetic MouseEvent for downstream compatibility
     const syntheticEvent = new MouseEvent(longPress ? 'contextmenu' : isDoubleTap ? 'dblclick' : 'mousedown', {
-      clientX: this.touchStartX,
-      clientY: this.touchStartY,
+      clientX: point.clientX,
+      clientY: point.clientY,
       button: longPress ? 2 : 0,
       bubbles: true,
       cancelable: true,
@@ -512,7 +538,6 @@ export class EventTranslator {
     Object.defineProperty(syntheticEvent, 'offsetX', { value: offsetX });
     Object.defineProperty(syntheticEvent, 'offsetY', { value: offsetY });
 
-    const hit = this.hitTest(offsetX, offsetY);
     const gridEvent: GridMouseEvent = {
       ...hit,
       originalEvent: syntheticEvent,
@@ -521,26 +546,25 @@ export class EventTranslator {
     };
 
     if (longPress) {
-      this.lastTapTime = 0;
       this.eventBus.emit('gridContextMenu', gridEvent);
     } else if (isDoubleTap) {
       if (gridEvent.region === 'cell' && gridEvent.row >= 0 && gridEvent.col >= 0) {
         this.emitCellDoubleClick(gridEvent);
       }
-      this.lastTapTime = 0;
     } else {
       this.eventBus.emit('gridMouseDown', gridEvent);
       if (syntheticEvent.defaultPrevented) { e.preventDefault(); return; }
       this.eventBus.emit('gridMouseUp', gridEvent);
-      this.scrollContainer.focus();
+      this.scrollContainer.focus({ preventScroll: true });
 
       if (gridEvent.region === 'cell' && gridEvent.row >= 0 && gridEvent.col >= 0) {
         this.emitCellClick(gridEvent, 'touch');
       }
 
-      this.lastTapTime = now;
-      this.lastTapX = this.touchStartX;
-      this.lastTapY = this.touchStartY;
+      if (hit.region === 'cell') {
+        this.lastTap = { x: start.x, y: start.y, time: e.timeStamp, row: hit.row, col: hit.col,
+          physicalRow: start.physicalRow, hitZone: hit.hitZone };
+      }
     }
 
     // Prevent delayed mouse events from firing

@@ -109,6 +109,7 @@ export interface SpreadsheetLocale {
   aria?: {
     cellAnnouncement?: string; // e.g. "{column}, Row {row}: {value}"
     cellEmpty?: string;
+    editUnavailable?: string;
     sortCleared?: string;
     sortAscending?: string;
     sortDescending?: string;

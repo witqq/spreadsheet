@@ -384,6 +384,9 @@ interface InlineEditorConfig {
   cellStore: CellStore;
   dataView: DataView;
   theme: SpreadsheetTheme;
+  columnTitle?: (col: number) => string | undefined;
+  isCellEditable?: (row: number, col: number) => boolean;
+  unavailableMessage?: () => string | undefined;
   onCommit: (row: number, col: number, oldValue: CellValue, newValue: CellValue) => void;
   onClose: (reason: EditorCloseReason) => void;
   frozenRows?: number;
@@ -391,7 +394,7 @@ interface InlineEditorConfig {
 }
 ```
 
-Textarea overlay editor positioning, commit/close callbacks, and frozen pane offsets.
+The engine supplies the column title for detached drafts, the current permission check, and the localized message for an unavailable target.
 
 ### KeyboardNavigatorConfig
 
@@ -1189,13 +1192,15 @@ interface FilterPanelConfig {
   scrollContainer: HTMLElement;
   layoutEngine: LayoutEngine;
   scrollManager: ScrollManager;
+  frozenColumns?: number;
+  onReturnFocus?: () => void;
   theme: SpreadsheetTheme;
   onApply: (col: number, operator: FilterOperator, value: string, valueTo?: string) => void;
   onClear: (col: number) => void;
 }
 ```
 
-Configuration for the filter panel overlay.
+The engine supplies the frozen column count and a callback to restore focus after a filter action. A standalone panel without a callback focuses its scroll container.
 
 ### FrozenPaneConfig
 

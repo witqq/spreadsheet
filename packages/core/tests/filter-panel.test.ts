@@ -176,12 +176,12 @@ describe('FilterPanel', () => {
     expect(setup.panel.isOpen).toBe(false);
   });
 
-  it('panel is positioned absolutely with z-index 30', () => {
+  it('outside pointer input dismisses the filter without applying it', () => {
     setup.panel.open(0);
 
-    const el = setup.container.querySelector<HTMLDivElement>('.wit-filter-panel')!;
-    expect(el.style.position).toBe('absolute');
-    expect(el.style.zIndex).toBe('30');
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(setup.panel.isOpen).toBe(false);
+    expect(setup.onApply).not.toHaveBeenCalled();
   });
 
   it('Enter key in value input triggers Apply', () => {

@@ -480,6 +480,9 @@ export class SpreadsheetEngine {
 
     // Create inline editor for cell editing
     this.inlineEditor = new InlineEditor({
+      isCellEditable: (row, col) => this.isCellEditable(row, col),
+      columnTitle: col => this.config.columns.filter(column => !column.hidden)[col]?.title,
+      unavailableMessage: () => this.resolvedLocale.aria.editUnavailable,
       container,
       scrollContainer: this.scrollManager.getElement(),
       layoutEngine: this.layoutEngine,
@@ -493,7 +496,8 @@ export class SpreadsheetEngine {
       onClose: (reason: EditorCloseReason) => {
         // A teardown still notifies draft observers, but must never focus
         // the scroll container that is about to be removed.
-        if (this.inlineEditor) this.handleEditorClose(reason);
+        const editor = this.inlineEditor;
+        if (editor) this.handleEditorClose(reason, { row: editor.editingRow, col: editor.editingCol });
       },
     });
 
@@ -522,6 +526,8 @@ export class SpreadsheetEngine {
 
     // Create filter panel for column filtering UI
     this.filterPanel = new FilterPanel({
+      onReturnFocus: () => this.focus(),
+      frozenColumns: this.config.frozenColumns,
       container,
       scrollContainer: this.scrollManager.getElement(),
       layoutEngine: this.layoutEngine,
@@ -778,6 +784,8 @@ export class SpreadsheetEngine {
       this.handleHeaderSort(col, event.shiftKey);
     } else if (region === 'header-filter-icon' && col >= 0) {
       this.openFilterPanel(col);
+      // Do not move focus back to the grid after the panel chose its control.
+      event.originalEvent.preventDefault();
     } else if (region === 'header' && col >= 0) {
       // Plain header click: no sort, no selection (icons handle actions)
     } else if (region === 'corner') {
@@ -886,6 +894,7 @@ export class SpreadsheetEngine {
 
   /** Handle double-click to open editor. */
   private handleCellDoubleClick = (event: CellEvent): void => {
+    if (event.hitZone) return;
     this.openCellEditor(event.row, event.col);
   };
 
@@ -915,13 +924,16 @@ export class SpreadsheetEngine {
   };
 
   /** Handle editor close: navigate and refocus based on close reason. */
-  private handleEditorClose(reason: EditorCloseReason): void {
+  private handleEditorClose(
+    reason: EditorCloseReason,
+    origin = this.selectionManager.getSelection().activeCell,
+  ): void {
     // Refocus scroll container for keyboard events
     if (this.scrollManager) {
       this.scrollManager.getElement().focus();
     }
 
-    const { row, col } = this.selectionManager.getSelection().activeCell;
+    const { row, col } = origin;
 
     // Compute next cell based on reason
     let nextRow = row;
@@ -1303,7 +1315,7 @@ export class SpreadsheetEngine {
     data: ReadonlyArray<ReadonlyArray<CellData | null | undefined>>,
     startRow = 0,
   ): void {
-    this.contextMenuManager?.invalidateRows(startRow, startRow + data.length);
+    this.invalidateRowTargets(startRow, startRow + data.length);
     this.cellStore.bulkLoadCellData(data, startRow);
     if (this.dirtyTracker) this.dirtyTracker.markDirty('full');
     if (this.autoRowSizeManager) {
@@ -1757,6 +1769,12 @@ export class SpreadsheetEngine {
     return this.scrollManager?.getElement() ?? null;
   }
 
+  /** Resume the open draft, or return keyboard input to the grid. */
+  focus(): void {
+    if (this.inlineEditor?.isEditing) this.inlineEditor.focus();
+    else this.getScrollContainer()?.focus({ preventScroll: true });
+  }
+
   getInlineEditor(): InlineEditor | null {
     return this.inlineEditor;
   }
@@ -1904,6 +1922,17 @@ export class SpreadsheetEngine {
         this.layoutEngine.totalWidth,
         this.layoutEngine.totalHeight,
       );
+    }
+    const editor = this.inlineEditor;
+    const row = editor?.refreshRow();
+    if (editor && row !== undefined) {
+      // The active cell anchors subsequent Enter/Tab navigation. Keep a
+      // single-cell selection on the draft when the same record moves.
+      const selection = this.selectionManager.getSelection();
+      if (selection.type === 'cell' && selection.ranges.length <= 1 &&
+          (selection.activeCell.row !== row || selection.activeCell.col !== editor.editingCol)) {
+        this.selectionManager.selectCell(row, editor.editingCol);
+      }
     }
   }
 
@@ -2413,7 +2442,7 @@ export class SpreadsheetEngine {
     const keys = columnKeys ?? this.config.columns.map((col) => col.key);
     const startRow = this.getRowCount();
     this.cellStore.bulkLoadChunk(startRow, data, keys);
-    this.setRowCount(startRow + data.length);
+    this.resizeRows(startRow + data.length);
     if (this.dirtyTracker) this.dirtyTracker.markDirty('full');
     if (this.autoRowSizeManager) {
       const rows: number[] = [];
@@ -2438,7 +2467,7 @@ export class SpreadsheetEngine {
     columnKeys?: ReadonlyArray<string>,
   ): void {
     if (data.length === 0) return;
-    this.contextMenuManager?.invalidateRows(startRow, startRow + data.length);
+    this.invalidateRowTargets(startRow, startRow + data.length);
     const keys = columnKeys ?? this.config.columns.map((col) => col.key);
     const colCount = this.config.columns.length;
     for (let r = startRow; r < startRow + data.length; r++) {
@@ -2449,7 +2478,7 @@ export class SpreadsheetEngine {
     this.cellStore.bulkLoadChunk(startRow, data, keys);
     const newEnd = startRow + data.length;
     if (newEnd > this.getRowCount()) {
-      this.setRowCount(newEnd);
+      this.resizeRows(newEnd);
     }
     if (this.dirtyTracker) this.dirtyTracker.markDirty('full');
     if (this.autoRowSizeManager) {
@@ -2460,11 +2489,21 @@ export class SpreadsheetEngine {
     if (this.renderScheduler) this.renderScheduler.requestRender();
   }
 
+  private invalidateRowTargets(first = 0, end = Infinity): void {
+    this.inlineEditor?.invalidateRows(first, end);
+    this.eventTranslator?.invalidateRows(first, end);
+    this.contextMenuManager?.invalidateRows(first, end);
+  }
+
   /** Update row count across all subsystems. */
   setRowCount(count: number): void {
     // Row commands and full data replacements may reuse physical indices, even at equal size.
+    this.invalidateRowTargets();
+    this.resizeRows(count);
+  }
+
+  private resizeRows(count: number): void {
     this.autofillManager?.cancelDrag();
-    this.contextMenuManager?.invalidateRows();
     this.dataView.setTotalRowCount(count);
     this.ariaManager?.setRowCount(count);
     this.sortEngine.setTotalRowCount(count);

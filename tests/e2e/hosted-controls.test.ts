@@ -25,12 +25,11 @@ async function visibleRows(page:Page) {
 
 async function clickVisible(page:Page, selector:string) {
   const button=page.locator(selector);
-  await button.scrollIntoViewIfNeeded();
+  await expect(button).toBeInViewport({ratio:1});
   expect(await button.evaluate(el=>{
-    const r=el.getBoundingClientRect(), main=document.querySelector('main')!.getBoundingClientRect();
+    const r=el.getBoundingClientRect();
     const x=r.left+r.width/2, y=r.top+r.height/2;
-    return x>=main.left && x<=main.right && y>=main.top && y<=main.bottom &&
-      el.contains(document.elementFromPoint(x,y));
+    return el.contains(document.elementFromPoint(x,y));
   })).toBe(true);
   await button.click();
 }
@@ -107,7 +106,7 @@ for (const side of ['left','right'] as const) {
     await page.locator('.wit-filter-value-to').fill('4');
     if (!left) {
       expect(await panel.evaluate(el=>el.scrollHeight<=el.clientHeight && el.scrollWidth<=el.clientWidth)).toBe(true);
-      await page.locator('main').screenshot({path:test.info().outputPath('compact-filter-dark.png')});
+      await page.screenshot({path:test.info().outputPath('compact-filter-dark.png')});
     }
     await clickVisible(page,'.wit-filter-apply');
     expect(await visibleRows(page)).toEqual([3]);
@@ -124,14 +123,22 @@ for (const side of ['left','right'] as const) {
 }
 
 test('the last header command is visible and operates on the chosen column',async ({page})=>{
-  const grid=await setup(page,160);
+  await page.setViewportSize({width:390,height:540});
+  const grid=await setup(page,90);
+  await page.locator('main').evaluate(el=>Object.assign(el.style,{marginTop:'395px',transform:'translateZ(0)'}));
   await grid.click({position:{x:85,y:16},button:'right'});
   const menu=page.locator('[data-menu-depth="0"]');
   await page.keyboard.press('ArrowUp');
   const item=page.getByText('Delete Column',{exact:true});
   await expect(item).toBeVisible();
-  expect(await menu.evaluate(el=>el.scrollHeight>el.clientHeight && el.scrollTop>0)).toBe(true);
-  await page.locator('main').screenshot({path:test.info().outputPath('compact-column.png')});
+  expect(await menu.evaluate(el=>el.scrollHeight<=el.clientHeight)).toBe(true);
+  await expect(item).toBeInViewport({ratio:1});
+  await page.screenshot({path:test.info().outputPath('compact-column.png')});
+  await page.setViewportSize({width:390,height:150});
+  await expect.poll(()=>menu.evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowUp');
+  await expect.poll(()=>menu.evaluate(el=>el.scrollTop)).toBeGreaterThan(0);
   await clickVisible(page,'[data-menu-depth="0"] [data-index]:last-child');
   expect(await page.evaluate(()=>window.commands)).toEqual([{type:'deleteColumn',columnId:'a'}]);
 });
@@ -161,7 +168,8 @@ test('a remote change closes only the stale filter panel',async ({page})=>{
       widths:['a','b','c','d'].map(columnId=>({columnId,pixels:columnId==='a'?300:136}))},
   }),value);
   await update(2);
-  await expect(upper).toHaveValue('5');
+  await page.keyboard.type('0');
+  expect(await upper.inputValue()).toBe('50');
   await update(3);
   if(await upper.isVisible())await clickVisible(page,'.wit-filter-apply');
   expect(await page.evaluate(()=>window.commands)).toEqual([]);
@@ -191,4 +199,32 @@ test('a sorted sheet without filters announces its sort on mount',async ({page})
   });
   expect(await visibleRows(page)).toEqual([1,2]);
   await expect(page.getByRole('status')).toHaveText('Sorted by A ascending');
+});
+
+test.describe('compact table on a touch screen',()=>{
+  test.use({hasTouch:true,viewport:{width:390,height:540}});
+  test('choose the filter value explicitly and return to editing with a tap',async({page})=>{
+    const grid=await setup(page,90);
+    await page.evaluate(()=>{
+      document.querySelector('main')!.style.marginTop='170px';
+      window.sheet.applyProjection({editOnTap:true});
+    });
+    await grid.tap({position:{x:329,y:16}});
+    const filter=page.locator('.wit-filter-panel');
+    await expect(filter).toBeFocused();
+    const value=filter.locator('input').first();
+    await value.tap();
+    await expect(value).toBeFocused();
+    await page.setViewportSize({width:390,height:290});
+    await value.fill('3');
+    await clickVisible(page,'.wit-filter-apply');
+    expect(await visibleRows(page)).toEqual([3]);
+    await grid.tap({position:{x:329,y:16}});
+    await expect(filter).toBeVisible();
+    await page.touchscreen.tap(20,18);
+    await expect(filter).toHaveCount(0);
+    await grid.tap({position:{x:85,y:47}});
+    await expect(page.locator('textarea')).toBeFocused();
+    await expect(page.locator('[data-menu-depth]')).toHaveCount(0);
+  });
 });

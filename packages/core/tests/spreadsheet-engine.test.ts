@@ -275,6 +275,110 @@ describe('SpreadsheetEngine', () => {
     return items.find(item => item.textContent?.includes(label))!;
   }
 
+  it.each([true, false])('sort from a menu respects the original draft and commit permission (%s)', allowed => {
+    const engine = new SpreadsheetEngine({ columns: makeColumns(), data: makeData(), editable: true, sortable: true });
+    engine.mount(container);
+    try {
+      const editor = engine.getInlineEditor()!;
+      editor.setHooks({ beforeCommit: () => allowed });
+      editor.open(0, 0, 'Alicia');
+      engine.getEventBus().emit('gridContextMenu', {
+        row: -1, col: 1, region: 'header', shiftKey: false, ctrlKey: false,
+        originalEvent: new MouseEvent('contextmenu', { cancelable: true }),
+      });
+      const items = [...container.querySelectorAll<HTMLElement>('[data-menu-depth] [data-index]')];
+      items.find(item => item.textContent?.includes('Sort Ascending'))!.click();
+      if (allowed) editor.commitAndClose('enter');
+      else {
+        expect(editor.draftText).toBe('Alicia');
+        expect(document.activeElement).toBe(container.querySelector('textarea'));
+      }
+      expect(engine.getCell(0, 0)?.value).toBe(allowed ? 'Bob' : 'Alice');
+      expect([0, 1].map(row => engine.getCellStore().get(row, 0)?.value))
+        .toEqual([allowed ? 'Alicia' : 'Alice', 'Bob']);
+    } finally { engine.destroy(); }
+  });
+
+  it.each(['sort', 'replace', 'filter', 'lock', 'revoke'])('rechecks the draft target when a menu outlives a %s', change => {
+    const columns = makeColumns();
+    if (change === 'revoke') columns[0] = { ...columns[0], editable: false };
+    const engine = new SpreadsheetEngine({ columns, data: makeData(), editable: true, sortable: true });
+    engine.mount(container);
+    try {
+      const editor = engine.getInlineEditor()!;
+      if (change === 'revoke') engine.getCellStore().set(0, 0, { value: 'Alice', readOnly: false });
+      expect(engine.isCellEditable(0, 0)).toBe(true);
+      editor.open(0, 0, 'Alicia');
+      engine.getEventBus().emit('gridContextMenu', {
+        row: -1, col: 1, region: 'header', shiftKey: false, ctrlKey: false,
+        originalEvent: new MouseEvent('contextmenu', { cancelable: true }),
+      });
+      const items = [...container.querySelectorAll<HTMLElement>('[data-menu-depth] [data-index]')];
+      const sort = items.find(item => item.textContent?.includes('Sort Ascending'))!;
+      if (change === 'sort') engine.sortBy([{ col: 1, direction: 'asc' }]);
+      if (change === 'replace') engine.setData(makeData().reverse());
+      if (change === 'filter') engine.setColumnFilter(0, [{ col: 0, operator: 'equals', value: 'Bob' }]);
+      if (change === 'revoke') {
+        engine.getCellStore().set(0, 0, { value: 'Alice' });
+        expect(engine.isCellEditable(0, 0)).toBe(false);
+      }
+      if (change === 'lock') engine.getCellStore().set(0, 0, { value: 'Alice', readOnly: true });
+      sort.click();
+      const names = () => [0, 1].map(row => engine.getCellStore().get(row, 0)?.value);
+      if (change === 'sort') {
+        expect(names()).toEqual(['Alicia', 'Bob']);
+        expect(editor.isEditing).toBe(false);
+      } else {
+        expect(names()).toEqual(change === 'replace' ? ['Bob', 'Alice'] : ['Alice', 'Bob']);
+        expect(editor.draftText).toBe('Alicia');
+        expect(editor.commitAndClose('enter')).toBe(false);
+        if (change === 'filter') {
+          engine.removeColumnFilter(0);
+          expect(editor.commitAndClose('enter')).toBe(true);
+          expect(names()).toEqual(['Alicia', 'Bob']);
+        }
+      }
+    } finally { engine.destroy(); }
+  });
+
+  it.each(['tab', 'enter'] as const)('continues from the relocated draft on %s after filtering and sorting', reason => {
+    const data = [...makeData(), { name: 'Carol', age: 18 }, { name: 'Dan', age: 40 }];
+    const engine = new SpreadsheetEngine({ columns: makeColumns(), data, editable: true, sortable: true });
+    engine.mount(container);
+    try {
+      const editor = engine.getInlineEditor()!;
+      engine.selectCell(0, 0);
+      editor.open(0, 0, 'Alicia');
+      engine.setColumnFilter(0, [{ col: 0, operator: 'equals', value: 'Bob' }]);
+      engine.sortBy([{ col: 1, direction: 'asc' }]);
+      engine.removeColumnFilter(0);
+      expect(editor.editingRow).toBe(2);
+      expect(engine.getSelection().activeCell).toEqual({ row: 2, col: 0 });
+      // A host can show another selection while the same editor still owns input.
+      engine.getSelectionManager().addRange(0, 0);
+      editor.commitAndClose(reason);
+      const grid = engine.getScrollContainer()!;
+      grid.dispatchEvent(new KeyboardEvent('keydown', { key: '7' }));
+      editor.commitAndClose('enter');
+      const store = engine.getCellStore();
+      expect([0, 1, 2, 3].map(row => [store.get(row, 0)?.value, store.get(row, 1)?.value])).toEqual([
+        ['Alicia', reason === 'tab' ? 7 : 30], ['Bob', 25], ['Carol', 18], [reason === 'enter' ? '7' : 'Dan', 40],
+      ]);
+    } finally { engine.destroy(); }
+  });
+
+  it('inserting a row above a draft keeps the change on the original person', () => {
+    const engine = new SpreadsheetEngine({ columns: makeColumns(), data: makeData(), editable: true });
+    engine.mount(container);
+    try {
+      const editor = engine.getInlineEditor()!;
+      editor.open(1, 0, 'Bobby');
+      openFirstRowMenu(engine, 'Insert Row Above').click();
+      editor.commitAndClose('enter');
+      expect([1, 2].map(row => engine.getCellStore().get(row, 0)?.value)).toEqual(['Alice', 'Bobby']);
+    } finally { engine.destroy(); }
+  });
+
   it.each(['Copy', 'Cut'])('menu %s ignores a replacement selection after filtering', async (label) => {
     const engine = new SpreadsheetEngine({ columns: makeColumns(), data: makeData(), editable: true });
     engine.mount(container);

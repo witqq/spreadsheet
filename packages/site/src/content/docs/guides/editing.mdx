@@ -48,6 +48,28 @@ In a local grid, call `engine.getInlineEditor()?.setHooks({ exactText: true })` 
 
 If a collaborator inserts a row above an open draft, the hosted grid keeps the draft with its original row and column. The active field keeps its text selection. If you have moved to another field, such as a document title, you can keep typing there.
 
+If a sort moves the edited row, the draft follows that record. After a successful edit, Tab moves to the next column of the edited row and Enter moves down from its current position. When the input no longer fits over the cell, it stays inside the grid with a row and column label. A dash in place of the row number means the row has no visible address. If a local grid replaces the record or denies editing, copy your draft before pressing Escape. A filtered row can be edited again when it becomes visible.
+
+To resume typing from a toolbar, call `engine.focus()`. The editor keeps its current selection. If there is no draft, the grid receives keyboard focus.
+
+```ts
+import { SpreadsheetEngine } from '@witqq/spreadsheet';
+
+const host = document.createElement('div');
+host.style.height = '160px';
+const resume = document.createElement('button');
+resume.textContent = 'Return to the table';
+document.body.append(resume, host);
+const engine = new SpreadsheetEngine({
+  columns: [{ key: 'name', title: 'Name', width: 140 }],
+  data: [{ name: 'Alice' }],
+  editable: true,
+});
+engine.mount(host);
+engine.getInlineEditor()?.open(0, 0);
+resume.onclick = () => engine.focus();
+```
+
 ## Editability Priority Chain
 
 Editability resolves through a three-level priority chain: **cell → column → global**. A more specific level always overrides a less specific one.
@@ -141,6 +163,9 @@ type EditorCloseReason = 'enter' | 'shift-enter' | 'tab' | 'shift-tab' | 'escape
 | Method | Signature | Description |
 |---|---|---|
 | `open` | `(row: number, col: number, initialText?: string, original?: CellValue, focus?: boolean) => void` | Open and focus the editor. Pass `false` as the last argument to restore a draft without taking keyboard focus. |
+| `focus` | `() => void` | Focus the open draft without selecting its text again |
+| `refreshRow` | `() => number \| undefined` | Follow the original record and return its visible index when available |
+| `invalidateRows` | `(first: number, end: number) => void` | Detach a draft whose physical row was replaced in the half-open range |
 | `commitAndClose` | `(reason: EditorCloseReason) => boolean` | Return `false` if the commit is blocked |
 | `cancelAndClose` | `(reason?: 'escape' \| 'programmatic') => void` | Discard changes and close |
 | `exactText` | `boolean` (getter) | Whether commits and clipboard operations preserve source strings |

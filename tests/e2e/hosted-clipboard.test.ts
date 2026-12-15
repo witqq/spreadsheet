@@ -197,6 +197,24 @@ test('undo of an accepted edit keeps the visible progress bar and clickable link
   expect(result.redNumber).toBe(true);
   expect(result.blueLink).toBe(true);
   expect(result.greenContrast).toBeGreaterThan(15);
+  await grid.click({ position: result.link, button: 'right' });
+  await expect(page.locator('[data-menu-depth]')).toBeVisible();
+  const secondary = await page.evaluate(() => {
+    const value = window.openedLink;
+    delete window.openedLink;
+    return value;
+  });
+  await page.keyboard.press('Escape');
+  await grid.evaluate((el, link) => {
+    const rect = el.getBoundingClientRect();
+    for (const [type, dx] of [['touchstart', -12], ['touchend', -8]] as const) {
+      const touch = new Touch({ target: el, identifier: 5, clientX: rect.left + link.x + dx, clientY: rect.top + link.y });
+      el.dispatchEvent(new TouchEvent(type, {
+        cancelable: true, bubbles: true, touches: type === 'touchstart' ? [touch] : [], changedTouches: [touch],
+      }));
+    }
+  }, result.link);
+  expect([secondary, await page.evaluate(() => window.openedLink)]).toEqual([undefined, undefined]);
   await grid.click({ position: result.link });
   expect(await page.evaluate(() => window.openedLink)).toBe('x');
 });

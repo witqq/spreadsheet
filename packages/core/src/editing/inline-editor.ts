@@ -39,6 +39,9 @@ export interface InlineEditorConfig {
   cellStore: CellStore;
   dataView: DataView;
   theme: SpreadsheetTheme;
+  columnTitle?: (col: number) => string | undefined;
+  isCellEditable?: (row: number, col: number) => boolean;
+  unavailableMessage?: () => string | undefined;
   /** Called when the editor commits a changed value. */
   onCommit: (row: number, col: number, oldValue: CellValue, newValue: CellValue) => void;
   /** Called when the editor closes, with the reason for closing. */
@@ -68,6 +71,7 @@ export interface InlineEditorHooks {
 export class InlineEditor {
   private config: InlineEditorConfig;
   private textarea: HTMLTextAreaElement | null = null;
+  private reference?: HTMLSpanElement;
   private currentRow = -1;
   private currentCol = -1;
   private originalValue: CellValue = null;
@@ -77,6 +81,7 @@ export class InlineEditor {
   private currentMergeRegion: MergedRegion | null = null;
   private hooks: InlineEditorHooks = {};
   private hiddenTarget = false;
+  private physicalRow?: number;
 
   constructor(config: InlineEditorConfig) {
     this.config = config;
@@ -92,10 +97,16 @@ export class InlineEditor {
     this.config = { ...this.config, theme };
     // Re-style textarea if currently editing
     this.styleTextarea();
+    this.positionTextarea();
   }
 
   get isEditing(): boolean {
     return this._isEditing;
+  }
+
+  /** Resume typing without resetting the draft or selection. */
+  focus(): void {
+    this.textarea?.focus({ preventScroll: true });
   }
 
   /** Preserve source strings for both editor commits and clipboard operations. */
@@ -125,9 +136,28 @@ export class InlineEditor {
   /** Reposition the same input without losing selection or an IME composition. */
   relocate(position?: {row:number;col:number}): void {
     this.hiddenTarget = !position;
+    this.physicalRow = position ? this.config.dataView.getPhysicalRow(position.row) : undefined;
     if (position) { this.currentRow = position.row; this.currentCol = position.col; }
     this.positionTextarea();
     this.labelTextarea();
+  }
+
+  /** A sort can move an input, a filter can temporarily hide its row. */
+  refreshRow(): number | undefined {
+    if (!this._isEditing || this.physicalRow === undefined) return;
+    const logical = this.config.dataView.getLogicalRow(this.physicalRow);
+    this.hiddenTarget = logical === undefined;
+    if (logical !== undefined) this.currentRow = logical;
+    this.positionTextarea();
+    this.labelTextarea();
+    return logical;
+  }
+
+  /** Reusing an index does not establish that it still identifies the draft. */
+  invalidateRows(first: number, end: number): void {
+    if (this._isEditing && this.physicalRow !== undefined && this.physicalRow >= first && this.physicalRow < end) {
+      this.relocate();
+    }
   }
 
   private labelTextarea(): void {
@@ -158,6 +188,7 @@ export class InlineEditor {
 
     // Read current cell value (translate logical → physical for CellStore access)
     const physRow = this.config.dataView.getPhysicalRow(row);
+    this.physicalRow = physRow;
     const cellData = this.config.cellStore.get(physRow, col);
     this.originalValue = original !== undefined ? original : cellInput(cellData);
 
@@ -232,18 +263,42 @@ export class InlineEditor {
     // Only fire commit if value actually changed
     const changed = this.exactText ? newValueStr !== String(this.originalValue ?? '') : coerced !== this.originalValue;
     if (changed) {
+      const field = this.textarea;
       const allowed = this.hooks.beforeCommit?.(this.input!,reason);
+      if (field !== this.textarea) return false;
       if (allowed === false) {
         this.textarea.focus({preventScroll:true});
         this.positionTextarea();
         return false;
       }
-      // CellStore update is handled by the command system via onCommit
-      if (allowed !== 'handled') this.config.onCommit(this.currentRow, this.currentCol, this.originalValue, coerced);
+      // A host can handle a filtered draft by its own stable ID. A local
+      // write needs the original record and a currently editable target.
+      if (allowed !== 'handled') {
+        if (!this.canWriteTarget()) {
+          this.focus();
+          this.positionTextarea();
+          const message = this.config.unavailableMessage?.();
+          if (message) {
+            field.setCustomValidity(message);
+            field.reportValidity();
+            field.setCustomValidity('');
+          }
+          return false;
+        }
+        this.config.onCommit(this.currentRow, this.currentCol, this.originalValue, coerced);
+      }
     }
 
     this.close(reason);
     return true;
+  }
+
+  private canWriteTarget(): boolean {
+    const row = this.physicalRow;
+    if (row === undefined || row < 0 || this.hiddenTarget ||
+        this.config.dataView.getPhysicalRow(this.currentRow) !== row) return false;
+    return this.config.isCellEditable?.(this.currentRow, this.currentCol) ??
+      !this.config.cellStore.get(row, this.currentCol)?.readOnly;
   }
 
   /**
@@ -313,16 +368,27 @@ export class InlineEditor {
     }
 
     const s = this.textarea.style;
-    if (this.hooks.keepOnScroll) {
-      const viewport = this.config.scrollContainer;
-      const outside = this.hiddenTarget || x + width <= le.rowNumberWidth || y + height <= le.headerHeight ||
-        x >= viewport.clientWidth || y >= viewport.clientHeight;
-      this.textarea.dataset.attached = String(!outside);
-      if (outside) {
-        height = height || le.rowHeight;
-        x = le.rowNumberWidth;
-        y = Math.max(le.headerHeight, viewport.clientHeight - height);
-        width = Math.max(1,viewport.clientWidth - x);
+    const viewport = this.config.scrollContainer;
+    // A sort can move an open draft outside the viewport even in a grid
+    // that normally commits on scroll. Keep it reachable without scrolling.
+    const { clientWidth, clientHeight } = viewport;
+    if (clientHeight && clientWidth) {
+      const left = this.currentCol < frozenCols ? le.rowNumberWidth : le.rowNumberWidth + le.getFrozenColsWidth(frozenCols);
+      const top = this.currentRow < frozenRows ? le.headerHeight : le.headerHeight + le.getFrozenRowsHeight(frozenRows);
+      const detached = this.hiddenTarget || x < left || y < top ||
+        x + width > clientWidth || y + height > clientHeight;
+      this.textarea.dataset.attached = String(!detached);
+      if (detached) {
+        // Cover the row underneath so its adjacent values cannot be
+        // mistaken for data belonging to the detached draft.
+        height = Math.min(height || le.rowHeight, clientHeight);
+        y = this.hiddenTarget ? clientHeight - height : Math.min(Math.max(top, y), clientHeight - height);
+        x = Math.min(120, Math.floor(clientWidth / 3));
+        width = clientWidth - x;
+        this.showReference(y, x, height);
+      } else {
+        this.reference?.remove();
+        this.reference = undefined;
       }
     }
     s.position = 'absolute';
@@ -331,6 +397,28 @@ export class InlineEditor {
     s.width = `${width}px`;
     s.height = `${height}px`;
     s.zIndex = '20'; // Above scroll container (z:10)
+  }
+
+  private showReference(y: number, width: number, height: number): void {
+    if (!this.reference) {
+      this.reference = this.config.container.ownerDocument.createElement('span');
+      this.reference.addEventListener('mousedown', e => e.preventDefault());
+      this.reference.addEventListener('click', () => this.focus());
+      this.config.container.appendChild(this.reference);
+    }
+    const { theme, columnTitle } = this.config;
+    const column = columnTitle?.(this.currentCol) || String(this.currentCol + 1);
+    const address = (this.hiddenTarget ? '—' : this.currentRow + 1) + ' · ' + column;
+    if (this.reference.textContent !== address) this.reference.textContent = address;
+    this.reference.title = address;
+    Object.assign(this.reference.style, {
+      position: 'absolute', zIndex: '20', left: '0', top: y + 'px', width: width + 'px',
+      height: height + 'px', lineHeight: height + 'px', boxSizing: 'border-box',
+      color: theme.colors.headerText, backgroundColor: theme.colors.headerBackground,
+      fontFamily: theme.fonts.header, fontSize: theme.fonts.headerSize + 'px', fontWeight: '600',
+      whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', padding: '0 8px',
+      textAlign: 'center', userSelect: 'none', cursor: 'text',
+    });
   }
 
   private styleTextarea(): void {
@@ -385,6 +473,8 @@ export class InlineEditor {
     const input = this.input;
     this._isEditing = false;
 
+    this.reference?.remove();
+    this.reference = undefined;
     // Remove textarea
     if (this.textarea) {
       this.textarea.removeEventListener('keydown', this.handleTextareaKeyDown);

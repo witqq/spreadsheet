@@ -5,12 +5,11 @@ test.describe('Touch and mobile support', () => {
 
   test.beforeEach(async ({ page }) => {
     await page.goto('/demo/');
-    await page.waitForSelector('canvas');
-    await page.waitForTimeout(200);
+    await page.waitForFunction(() => (window as any).__witEngine?.getScrollContainer());
   });
 
   test('touch tap selects a cell', async ({ page }) => {
-    const scrollContainer = page.locator('div[style*="overflow: auto"]');
+    const scrollContainer = page.getByRole('grid').first();
     const box = await scrollContainer.boundingBox();
     expect(box).toBeTruthy();
 
@@ -21,7 +20,6 @@ test.describe('Touch and mobile support', () => {
     });
 
     await page.touchscreen.tap(box!.x + coords.x, box!.y + coords.y);
-    await page.waitForTimeout(100);
 
     const selection = await page.evaluate(() => {
       const engine = (window as any).__witEngine;
@@ -32,7 +30,7 @@ test.describe('Touch and mobile support', () => {
   });
 
   test('touch tap on different cell changes selection', async ({ page }) => {
-    const scrollContainer = page.locator('div[style*="overflow: auto"]');
+    const scrollContainer = page.getByRole('grid').first();
     const box = await scrollContainer.boundingBox();
     expect(box).toBeTruthy();
 
@@ -45,13 +43,12 @@ test.describe('Touch and mobile support', () => {
         cell01: { x: layout.rowNumberWidth + col0Width + 10, y: layout.headerHeight + 5 },
         cell22: {
           x: layout.rowNumberWidth + col0Width + col1Width + 10,
-          y: layout.headerHeight + 2 * layout.rowHeight + 5,
+          y: layout.headerHeight + layout.getRowHeight(0) + layout.getRowHeight(1) + 5,
         },
       };
     });
 
     await page.touchscreen.tap(box!.x + coords.cell01.x, box!.y + coords.cell01.y);
-    await page.waitForTimeout(100);
 
     let selection = await page.evaluate(() => {
       const engine = (window as any).__witEngine;
@@ -61,7 +58,6 @@ test.describe('Touch and mobile support', () => {
     expect(selection.activeCell.col).toBe(1);
 
     await page.touchscreen.tap(box!.x + coords.cell22.x, box!.y + coords.cell22.y);
-    await page.waitForTimeout(100);
 
     selection = await page.evaluate(() => {
       const engine = (window as any).__witEngine;
@@ -73,7 +69,7 @@ test.describe('Touch and mobile support', () => {
 
   test('CSS touch-action is set on scroll container', async ({ page }) => {
     const touchAction = await page.evaluate(() => {
-      const scrollEl = document.querySelector('div[style*="overflow: auto"]') as HTMLElement;
+      const scrollEl = (window as any).__witEngine.getScrollContainer() as HTMLElement;
       return scrollEl?.style.touchAction;
     });
     expect(touchAction).toBe('pan-x pan-y');
@@ -88,7 +84,7 @@ test.describe('Touch and mobile support', () => {
 
     // Simulate a touch drag via evaluate (synthetic events)
     await page.evaluate(() => {
-      const el = document.querySelector('div[style*="overflow: auto"]') as HTMLElement;
+      const el = (window as any).__witEngine.getScrollContainer() as HTMLElement;
       const startTouch = new Touch({ identifier: 1, target: el, clientX: 200, clientY: 300 });
       el.dispatchEvent(new TouchEvent('touchstart', {
         bubbles: true, touches: [startTouch], changedTouches: [startTouch],
@@ -106,7 +102,6 @@ test.describe('Touch and mobile support', () => {
       }));
     });
 
-    await page.waitForTimeout(100);
 
     const selectionAfter = await page.evaluate(() => {
       const engine = (window as any).__witEngine;

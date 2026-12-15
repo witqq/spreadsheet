@@ -39,8 +39,8 @@ engine.off('cellChange', handler);
 
 | Event | Payload | Description |
 |-------|---------|-------------|
-| `cellClick` | `{ row, col, value, column, hitZone? }` | Single click on a cell |
-| `cellDoubleClick` | `{ row, col, value, column, hitZone? }` | Double-click on a cell (opens editor) |
+| `cellClick` | `{ row, col, value, column, hitZone? }` | Primary click or tap on a cell |
+| `cellDoubleClick` | `{ row, col, value, column, hitZone? }` | Double-click or double tap on a cell |
 | `cellHover` | `{ row, col, value, column, hitZone? }` | Mouse moves over a cell (no buttons pressed) |
 | `cellChange` | `{ row, col, value, column, oldValue, newValue, source }` | Cell value changed after edit commit |
 | `cellStatusChange` | `{ row, col, oldStatus, newStatus, errorMessage? }` | Cell status lifecycle: changed → saving → saved, error |
@@ -127,10 +127,11 @@ TypeScript interfaces for all event payloads. Import from `@witqq/spreadsheet`.
 
 ### CellEvent
 
-Fired on `cellClick`, `cellDoubleClick`, and `cellHover`. When a cell type renderer declares hit zones via `getHitZones()`, the `hitZone` field contains the matched zone ID.
+Fired on `cellClick`, `cellDoubleClick`, and `cellHover`. A secondary click requests a context menu without sending `cellClick`. A touch must start and end on the same target. Sliding onto a link icon does not open it. A double-click on an interactive zone still sends `cellDoubleClick` and leaves the action to the zone instead of starting text input. When a cell type renderer declares hit zones via `getHitZones()`, the `hitZone` field contains the matched zone ID.
 
 ```ts
 interface CellEvent {
+  inputType?: 'mouse' | 'touch';
   row: number;
   col: number;
   value: CellValue;

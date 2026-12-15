@@ -99,6 +99,7 @@ export const ruLocale: Required<SpreadsheetLocale> = {
   aria: {
     cellAnnouncement: '{column}, Строка {row}: {value}',
     cellEmpty: 'пусто',
+    editUnavailable: 'Ячейка недоступна. Скопируйте черновик перед тем, как нажать Escape.',
     sortCleared: 'Сортировка сброшена',
     sortAscending: 'по возрастанию',
     sortDescending: 'по убыванию',

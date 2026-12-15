@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep menus and filters reachable in short grids and return keyboard input to the active draft.
+- Distinguish delayed taps from long presses and cancel gestures that lose their target.
+- Keep edits on the original record across sorting, show the address of a detached input, and prevent writes to replaced or protected rows.
+
 ## [0.7.0] — 2026-12-12
 
 ### Added

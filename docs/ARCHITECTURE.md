@@ -299,7 +299,7 @@ A `<textarea>` element positioned absolutely over the target cell at `z-index: 2
 | Scroll | Commit and close (except frozen corner cells) |
 | Click outside | Commit and close |
 
-The default editor coerces input on commit. Hosted grids enable `exactText` and `keepOnScroll` to preserve source strings and keep drafts open while scrolling. The clipboard manager reads the current editor policy for keyboard and menu operations.
+The inline editor tracks the physical row across changes to the view. A replacement detaches the draft. The editor checks the current address and edit permission before a local write. The default editor coerces input on commit. Hosted grids enable `exactText` and `keepOnScroll` to preserve source strings and keep drafts open while scrolling. The clipboard manager reads the current editor policy for keyboard and menu operations.
 
 ### CellEditorRegistry
 
@@ -385,7 +385,7 @@ The `Set` storage provides O(1) add/delete and prevents double-registration. Emi
 
 *Source: `events/event-translator.ts`*
 
-Bridges DOM events to grid-domain events. Attaches 9 DOM listeners on the scroll container: `mousedown`, `mousemove`, `mouseup`, `dblclick`, `keydown`, `contextmenu`, `touchstart`, `touchmove`, `touchend`.
+EventTranslator translates mouse, keyboard and touch events on the scroll container. It stops tracking a contact on `touchcancel` or when detached.
 
 **Core method — `hitTest(offsetX, offsetY)`:** Converts pixel coordinates to `{ region, row, col, hitZone?, hitZoneCursor? }`:
 1. Reads scroll position and frozen pane boundaries
@@ -404,7 +404,7 @@ Bridges DOM events to grid-domain events. Attaches 9 DOM listeners on the scroll
 
 **Hit regions:** `'cell' | 'header' | 'header-sort-icon' | 'header-filter-icon' | 'row-number' | 'row-group-toggle' | 'corner' | 'outside'`
 
-**Touch support:** Implements tap/double-tap detection with thresholds (10px movement, 300ms duration, 300ms interval). Creates synthetic MouseEvent objects for downstream compatibility.
+The translator measures contact duration from event timestamps. It checks the release position and the original physical row before opening a menu or sending a tap. A native context menu ends recognition for the same contact. The menu and filter use `mountPanel` to position themselves in the visual viewport, including inside short grids.
 
 ### Event Categories
 

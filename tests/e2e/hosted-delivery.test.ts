@@ -75,6 +75,63 @@ async function undo(page: Page, expected: string[]) {
   await expectSource(page, restored);
 }
 
+test('a hold cannot target a replacement row before the menu opens', async ({ page }) => {
+  const grid = page.getByRole('grid');
+  const hold = (phase: 'start' | 'end' | 'system') => grid.evaluate((el, phase) => {
+    const rect = el.getBoundingClientRect();
+    const point = { clientX: rect.left + 22, clientY: rect.top + 47 };
+    if (phase === 'system') {
+      el.dispatchEvent(new MouseEvent('contextmenu', { ...point, bubbles: true, cancelable: true }));
+      return;
+    }
+    const contact = new Touch({ target: el, identifier: 1, ...point });
+    const event = new TouchEvent('touch' + phase, {
+      bubbles: true, cancelable: true, touches: phase === 'start' ? [contact] : [], changedTouches: [contact],
+    });
+    Object.defineProperty(event, 'timeStamp', { value: phase === 'start' ? 100 : 800 });
+    el.dispatchEvent(event);
+  }, phase);
+  const menu = page.locator('[data-menu-depth]');
+  await hold('start');
+  await show(page, '2', '1', ascending);
+  await hold('end');
+  expect(await menu.count()).toBe(0);
+  await hold('start');
+  await show(page);
+  await hold('system');
+  await hold('end');
+  expect(await menu.count()).toBe(0);
+  await hold('start');
+  await page.evaluate(() => window.sheet.engine.replaceRows(0, [{ a: 'new' }]));
+  await hold('end');
+  expect(await menu.count()).toBe(0);
+  await hold('start');
+  await hold('end');
+  await expect(page.getByText('Delete Row', { exact: true })).toBeVisible();
+});
+
+test('dismissing a neighboring menu resumes the original draft at the caret', async ({ page }) => {
+  await page.evaluate(address => window.sheet.editCell(address, 'draft'), first);
+  const input = page.locator('textarea');
+  await input.evaluate(el => el.setSelectionRange(2, 2));
+  const host = page.locator('main');
+  await host.evaluate(el => Object.assign(el.style, { height: '62px', overflow: 'hidden' }));
+  const grid = page.getByRole('grid');
+  await expect(grid).toHaveCSS('height', '62px');
+  await grid.click({ button: 'right', position: { x: 85, y: 15 } });
+  await expect(page.locator('[data-menu-depth]')).toBeFocused();
+  // Sorting puts the draft on the second row, with only its border in view.
+  await show(page, '2', '1', ascending);
+  await page.keyboard.press('Escape');
+  await expect(input).toBeInViewport({ ratio: 1 });
+  const position = await input.boundingBox();
+  await page.keyboard.type('X');
+  expect(await input.boundingBox()).toEqual(position);
+  expect(await host.evaluate(el => el.scrollTop)).toBe(0);
+  expect(await input.inputValue()).toBe('drXaft');
+  expect(await page.evaluate(() => window.commands)).toEqual([]);
+});
+
 for (const [label, command] of [
   ['Delete Row', { type: 'deleteRow', rowId: 'first' }],
   ['Insert Row Above', { type: 'insertRow', rowId: 'first', position: 'before' }],
@@ -88,6 +145,7 @@ for (const [label, command] of [
     await expect(item).toBeVisible();
     await show(page, '2', '1', ascending);
     expect(await top(page)).toBe('1');
+    expect(await page.locator('[data-menu-depth]').evaluate(el => el === document.activeElement)).toBe(true);
     await item.click();
     expect(await page.evaluate(() => window.commands)).toEqual([command]);
   });

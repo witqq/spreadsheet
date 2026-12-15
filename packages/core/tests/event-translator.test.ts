@@ -550,25 +550,47 @@ describe('EventTranslator', () => {
       expect(handler).not.toHaveBeenCalled();
     });
 
-    it('long press does not emit tap', () => {
-      const handler = vi.fn();
-      eventBus.on('gridMouseDown', handler);
+    it('uses the duration of contact even if processing stalls, and emits one menu for a hold', () => {
+      const tap = vi.fn(), menu = vi.fn();
+      eventBus.on('gridMouseDown', tap);
+      eventBus.on('gridContextMenu', menu);
+      const send = (type: 'touchstart' | 'touchend', time: number) => {
+        const event = touchEvent(type, 70, 50);
+        Object.defineProperty(event, 'timeStamp', { value: time });
+        scrollContainer.dispatchEvent(event);
+      };
+      vi.useFakeTimers();
+      try {
+        send('touchstart', 10);
+        vi.advanceTimersByTime(680);
+        send('touchend', 75);
+        expect(tap).toHaveBeenCalledOnce();
+        expect(menu).not.toHaveBeenCalled();
+        send('touchstart', 100);
+        send('touchend', 450);
+        expect(menu).not.toHaveBeenCalled();
+        send('touchstart', 600);
+        send('touchend', 1200);
+        expect(menu).toHaveBeenCalledOnce();
+        expect(tap).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
-      const x = rowNumberWidth + 10;
-      const y = headerHeight + 5;
-
-      // Use fake timers to control Date.now()
-      vi.useFakeTimers({ now: 1000 });
-      scrollContainer.dispatchEvent(touchEvent('touchstart', x, y));
-
-      // Advance past TAP_MAX_DURATION (300ms)
-      vi.advanceTimersByTime(350);
-
-      // Fire touchend — elapsed time exceeds threshold, so no tap should emit
-      scrollContainer.dispatchEvent(touchEvent('touchend', x, y));
-      vi.useRealTimers();
-
-      expect(handler).not.toHaveBeenCalled();
+    it('does not turn a cancelled contact or a moved release into a tap', () => {
+      const click = vi.fn();
+      eventBus.on('gridMouseDown', click);
+      eventBus.on('gridContextMenu', click);
+      scrollContainer.dispatchEvent(touchEvent('touchstart', 60, 44));
+      scrollContainer.dispatchEvent(new TouchEvent('touchcancel'));
+      scrollContainer.dispatchEvent(touchEvent('touchend', 60, 44));
+      scrollContainer.dispatchEvent(touchEvent('touchstart', 60, 44));
+      scrollContainer.dispatchEvent(touchEvent('touchend', 60, 84));
+      const edge = headerHeight + rowHeight;
+      scrollContainer.dispatchEvent(touchEvent('touchstart', 60, edge - 2));
+      scrollContainer.dispatchEvent(touchEvent('touchend', 60, edge + 2));
+      expect(click).not.toHaveBeenCalled();
     });
 
     it('touch events not dispatched after detach', () => {

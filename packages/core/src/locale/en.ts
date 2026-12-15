@@ -101,6 +101,7 @@ export const enLocale: Required<SpreadsheetLocale> = {
   aria: {
     cellAnnouncement: '{column}, Row {row}: {value}',
     cellEmpty: 'empty',
+    editUnavailable: 'This cell is unavailable. Copy your draft before pressing Escape.',
     sortCleared: 'Sort cleared',
     sortAscending: 'ascending',
     sortDescending: 'descending',

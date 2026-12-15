@@ -16,7 +16,9 @@ import { Code } from '@astrojs/starlight/components';
 <Code code={contextMenuSource} lang="tsx" title="ContextMenuDemo.tsx" />
 </details>
 
-In an embedded grid, press and hold a header on a touch screen to open its menu. Scroll inside the menu to reach commands below the bottom edge. The Up and Down arrow keys also bring the selected command into view.
+Right-click a cell, column header, or row number. On a touch screen, hold the same target still. Scrolling, cancelling the touch, or replacing its row interrupts the gesture. Inside a text field, a long press opens the system text menu.
+
+A menu can extend beyond a short grid. If the visible window cannot fit all commands, scroll the list or use the Up and Down arrow keys. Press Escape at the top level to resume typing in an open draft. Choosing a command first asks the editor to commit. If the editor refuses, the command stops and the draft stays open.
 
 ## Registering Custom Items
 
@@ -164,11 +166,11 @@ Submenu items display a `▸` chevron; leaf items display their keyboard shortcu
 
 ### Submenu Positioning
 
-Submenus open to the **right** of the parent item. If there is not enough space on the right, they flip to the **left**. Vertical position is clamped to the container bounds.
+Submenus open beside the parent item. They use the left side when the right side is too narrow and the left side has room. Otherwise they stay within the visible window and may overlap the parent. Use Arrow Left to return to the parent menu.
 
 ### Mouse Interaction
 
-- **Hover**: Opens the submenu after a 200ms delay. Moving to a sibling item closes deeper submenus immediately.
+- **Hover**: Opens the submenu after a 200ms delay. Moving to a sibling item closes deeper submenus immediately. Using the arrow keys cancels a pending hover.
 - **Leave**: Closes the submenu after 150ms. Cancelled if the mouse enters the submenu panel.
 - **Click**: On a submenu parent, opens the submenu immediately. On a leaf item, executes the action and closes the entire menu.
 
@@ -179,7 +181,7 @@ Submenus open to the **right** of the parent item. If there is not enough space 
 | Arrow Right | Open submenu of focused item, move focus to first child |
 | Arrow Left | Close current submenu, return focus to parent |
 | Arrow Down/Up | Move focus within current level (wraps around, skips disabled items) |
-| Escape | Close current submenu; if at root level, close entire menu |
+| Escape | Close the current submenu or dismiss the root menu and return to the draft or grid |
 | Enter | Execute focused item action (or open submenu) |
 
 ### Visibility

@@ -11,7 +11,7 @@ import type { GridMouseEvent } from '../src/events/event-types';
 
 function createMockEngine(): SpreadsheetEngine {
   const view = new DataView({ totalRowCount: 10 });
-  return { getDataView: () => view, getClipboardManager: () => null } as SpreadsheetEngine;
+  return { getDataView: () => view, getClipboardManager: () => null, getInlineEditor: () => null, focus: vi.fn() } as unknown as SpreadsheetEngine;
 }
 
 function createTestSetup() {

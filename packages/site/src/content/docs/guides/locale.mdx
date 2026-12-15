@@ -36,8 +36,9 @@ English is the default when no locale is provided.
 
 **`formatLocale`** — BCP 47 tag for `toLocaleString()` and `toLocaleDateString()` formatting.
 
-**`contextMenu`** — 8 keys:
-`cut`, `copy`, `paste`, `sortAscending`, `sortDescending`, `insertRowAbove`, `insertRowBelow`, `deleteRow`
+**`contextMenu`**
+
+`cut`, `copy`, `paste`, `sortAscending`, `sortDescending`, `insertRowAbove`, `insertRowBelow`, `deleteRow`, `insertColumnBefore`, `insertColumnAfter`, `deleteColumn`, `filterColumn`
 
 **`datePicker`** — Calendar labels:
 `weekLabels` (7-tuple), `monthNames` (12-tuple), `today`, `ariaLabel`
@@ -56,7 +57,7 @@ English is the default when no locale is provided.
 **`print`** — `showingRows` (template with `{shown}` and `{total}` placeholders)
 
 **`aria`** — Accessibility announcements:
-`cellAnnouncement`, `cellEmpty`, `sortCleared`, `sortAscending`, `sortDescending`, `sortedBy`, `filterCleared`, `filterActive`
+`cellAnnouncement`, `cellEmpty`, `editUnavailable`, `sortCleared`, `sortAscending`, `sortDescending`, `sortedBy`, `filterCleared`, `filterActive`
 
 ## Creating Custom Locales
 
@@ -99,7 +100,7 @@ Any key not provided in the custom locale uses its English value.
 Call `engine.setLocale(locale)` to change the locale after initialization. This:
 
 1. Merges the new locale with English defaults
-2. Propagates to 7 subsystems: context menu, cell editor registry, filter panel, grid renderer, row group manager, ARIA manager, print manager
+2. Updates the context menu, cell editor registry, filter panel, grid renderer, row group manager, ARIA manager and print manager. The inline editor reads `aria.editUnavailable` when a write is blocked.
 3. Updates `formatLocale` on the cell type registry (affects number and date rendering)
 4. Marks the grid dirty and triggers a re-render
 

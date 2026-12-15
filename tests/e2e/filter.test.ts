@@ -225,8 +225,8 @@ test.describe('Filter Panel UI', () => {
     // Type a value (filter to rows > 50)
     await panel.locator('input.wit-filter-value').fill('50');
 
-    // Click Apply
-    await panel.locator('button.wit-filter-apply').click();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('grid', { name: 'Spreadsheet' })).toBeFocused();
 
     // Panel should close
     await expect(panel).not.toBeVisible();
@@ -268,6 +268,8 @@ test.describe('Filter Panel UI', () => {
     // Panel should close
     await expect(panel).not.toBeVisible();
 
+    await expect(page.getByRole('grid', { name: 'Spreadsheet' })).toBeFocused();
+
     // All rows restored
     const after = await page.evaluate(() => {
       return (window as any).__witEngine.getFilteredRowCount();
@@ -288,30 +290,18 @@ test.describe('Filter Panel UI', () => {
     await expect(panel).not.toBeVisible();
   });
 
-  test('right-click on header opens filter panel', async ({ page }) => {
-    // Get header position (first column header area)
-    const headerPos = await page.evaluate(() => {
-      const engine = (window as any).__witEngine;
-      const container = document.querySelector('.witqq-spreadsheet-container') || document.querySelector('[class*="container"]');
-      if (!container) return null;
-      // The scroll container holds the canvases — right-click needs to hit the scroll area
-      const scrollEl = container.querySelector('[style*="overflow"]') as HTMLElement;
-      if (!scrollEl) return null;
-      const rect = scrollEl.getBoundingClientRect();
-      // Click in the header area of column 1 (offset past row numbers)
-      return { x: rect.left + 120, y: rect.top + 10 };
+  test('the filter icon focuses the value field and Escape returns to the grid', async ({ page }) => {
+    const grid = page.getByRole('grid').first();
+    const position = await page.evaluate(() => {
+      const layout = (window as any).__witEngine.getLayoutEngine();
+      return { x: layout.rowNumberWidth + layout.getColumnWidth(0) + layout.getColumnWidth(1) - 21,
+        y: layout.headerHeight / 2 };
     });
-
-    if (headerPos) {
-      await page.mouse.click(headerPos.x, headerPos.y, { button: 'right' });
-
-      const panel = page.locator('.wit-filter-panel');
-      await expect(panel).toBeVisible({ timeout: 2000 });
-
-      // Close it
-      await page.keyboard.press('Escape');
-      await expect(panel).not.toBeVisible();
-    }
+    await grid.click({position});
+    await expect(page.locator('.wit-filter-value')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.wit-filter-panel')).toHaveCount(0);
+    await expect(grid).toBeFocused();
   });
 
   test('panel pre-fills operator and value for existing filter', async ({ page }) => {
