@@ -147,6 +147,9 @@ export abstract class BaseOverlayEditor implements CellEditor {
 
     // Outside click closes
     this.outsideClickHandler = (e: MouseEvent) => {
+      // The grid consumed a context request or unused area without
+      // selecting another cell. The open editor still owns its draft.
+      if (e.defaultPrevented && this.scrollContainerEl && e.composedPath().includes(this.scrollContainerEl)) return;
       if (this.overlay && !this.overlay.contains(e.target as Node)) {
         this.close('blur');
       }

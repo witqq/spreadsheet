@@ -535,6 +535,7 @@ export class SpreadsheetEngine {
     // Create filter panel for column filtering UI
     this.filterPanel = new FilterPanel({
       onReturnFocus: () => this.focus(),
+      onPointerDismiss: this.resumeAfterPanel,
       frozenColumns: this.config.frozenColumns,
       container,
       scrollContainer: this.scrollManager.getElement(),
@@ -579,6 +580,7 @@ export class SpreadsheetEngine {
 
     // Create context menu manager for right-click menus
     this.contextMenuManager = new ContextMenuManager({
+      onPointerDismiss: this.resumeAfterPanel,
       container,
       engine: this,
       eventBus: this.eventBus,
@@ -830,6 +832,14 @@ export class SpreadsheetEngine {
     } else {
       el.style.cursor = '';
     }
+  };
+
+  // A pointerdown inside the grid can start a resize, a hold, a selection
+  // or nothing. Give the keyboard back before handling the gesture.
+  // Only the gesture handler knows whether it chose a new target.
+  private resumeAfterPanel = (event: MouseEvent): void => {
+    const grid = this.getScrollContainer();
+    if (grid && event.composedPath().includes(grid)) this.focus();
   };
 
   /** Handle right-click — context menu manager handles this via eventBus subscription. */

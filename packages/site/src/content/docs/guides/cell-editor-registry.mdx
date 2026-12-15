@@ -116,7 +116,7 @@ The `reason` parameter in `close()` tells the engine how to handle focus after c
 ## DOM and Focus
 
 - **InlineEditor**: Creates a `<textarea>` positioned over the cell via `LayoutEngine.getCellRect()`, z-index 20. Auto-focuses and selects content on open. Scroll commits and closes (except for frozen corner cells).
-- **Overlay editors** (date, datetime, select): Create a `<div role="dialog">`, z-index 50. Positioned below the cell (flips above if needed). Outside click closes.
+- **Overlay editors** (date, datetime, select): Create a `<div role="dialog">`, z-index 50. Positioned below the cell (flips above if needed). Clicking outside the grid closes the editor. A click in unused grid space keeps the current input.
 
 ## Theme and Locale Propagation
 
@@ -168,7 +168,7 @@ registry.register(
 Extend `BaseOverlayEditor` for editors that render as a positioned overlay panel below the cell. `BaseOverlayEditor` provides:
 
 - Overlay positioning relative to the cell (flips above if not enough space below)
-- Auto-close on outside click
+- Close on a new cell selection or an outside click, preserving input for empty context requests and unused space in the same grid
 - Auto-close on scroll for non-frozen cells
 - Theme and locale propagation
 - Focus management and z-index (50)

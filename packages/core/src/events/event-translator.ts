@@ -403,7 +403,14 @@ export class EventTranslator {
       e.preventDefault();
       return;
     }
-    if (e.button !== 0) return;
+    if (e.button !== 0) {
+      // The context menu chooses its own focus. A region with no commands
+      // must not move the caret to the scroll container on mousedown.
+      if (e.button === 2 && !(e.target instanceof Element && e.target.closest('input, textarea, [contenteditable=true]'))) {
+        e.preventDefault();
+      }
+      return;
+    }
     this.eventBus.emit('gridMouseDown', gridEvent);
 
     // Focus the scroll container for keyboard events

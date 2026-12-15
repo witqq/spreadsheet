@@ -21,6 +21,7 @@ export interface FilterPanelConfig {
   scrollManager: ScrollManager;
   frozenColumns?: number;
   onReturnFocus?: () => void;
+  onPointerDismiss?: (event: MouseEvent) => void;
   theme: SpreadsheetTheme;
   onApply: (col: number, operator: FilterOperator, value: string, valueTo?: string) => void;
   onClear: (col: number) => void;
@@ -130,7 +131,10 @@ export class FilterPanel {
       return { x, y: host.top + layoutEngine.headerHeight, above: host.top };
     });
     this.outsideClickHandler = e => {
-      if (!e.composedPath().includes(panel)) this.close();
+      if (e.composedPath().includes(panel)) return;
+      const focused = this.hasFocus;
+      this.close();
+      if (focused) this.config.onPointerDismiss?.(e);
     };
     doc.addEventListener('pointerdown', this.outsideClickHandler, true);
     this.escapeHandler = (e: KeyboardEvent) => {

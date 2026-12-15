@@ -54,7 +54,10 @@ test('filter dismissal resumes search and the selected digit inside the time edi
   const interrupt=()=>engine.evaluate(e=>{e.openFilterPanel(0);e.closeFilterPanel()});
   await grid.dblclick({position:{x:80,y:47}});
   await page.keyboard.type('ap');
-  await interrupt();
+  await grid.click({position:{x:22,y:16},button:'right'});
+  await expect(inputs).toHaveValue('ap');
+  await engine.evaluate(e=>e.openFilterPanel(1));
+  await grid.click({position:{x:450,y:16}});
   await page.keyboard.type('r');
   await expect(inputs).toHaveValue('apr');
   await page.keyboard.press('Enter');
@@ -302,6 +305,65 @@ test('nested menu applies the target region before evaluating plugin conditions'
   expect(await page.evaluate(()=>window.ids)).toEqual(['column 0']);
 });
 
+test('empty context requests and dismissals inside the grid preserve the actual typing target',async ({page})=>{
+  await openGrid(page);
+  const grid=page.getByRole('grid'), editor=page.locator('textarea');
+  const panels=page.locator('[data-menu-depth], .wit-filter-panel');
+  const menu=async ()=>{
+    await grid.click({position:{x:22,y:74},button:'right'});
+    await expect(panels.first()).toBeFocused();
+  };
+  const filter=async ()=>{
+    await page.evaluate(()=>window.sheet.engine.openFilterPanel(1));
+    await expect(page.locator('.wit-filter-value').first()).toBeFocused();
+  };
+  await grid.click({position:{x:80,y:47}});
+  const edge=await page.evaluate(()=>{
+    const layout=window.sheet.engine.getLayoutEngine()!;
+    return {x:layout.rowNumberWidth+layout.getColumnWidth(0),y:layout.headerHeight+layout.getRowHeight(0)};
+  });
+  await menu();
+  await grid.click({position:{x:edge.x+2,y:edge.y+2}});
+  await page.keyboard.type('draft');
+  await expect(editor).toHaveValue('draft');
+  await editor.evaluate(el=>el.setSelectionRange(2,2));
+  await page.evaluate(()=>window.sheet.engine.registerContextMenuItem({
+    id:'hidden',label:'Hidden',contexts:['corner'],isVisible:()=>false,
+  }));
+  await grid.click({position:{x:22,y:16},button:'right'});
+  await expect(panels).toHaveCount(0);
+  await page.keyboard.type('X');
+  await expect(editor).toHaveValue('drXaft');
+
+  await page.evaluate(()=>{const input=document.createElement('input');input.id='title';document.body.append(input)});
+  const title=page.locator('#title');
+  let letter='X';
+  for (const open of [menu,filter]) {
+    const empty=[{x:450,y:16},{x:22,y:240},{x:450,y:240}];
+    const boundary=open===menu?{x:edge.x-1,y:16}:{x:22,y:edge.y-1};
+    for (const position of [...empty,boundary]) {
+      await editor.evaluate(el=>el.setSelectionRange(2,3));
+      await open();
+      await grid.click({position});
+      await expect(panels).toHaveCount(0);
+      letter=letter==='X'?'Y':'X';
+      await page.keyboard.type(letter);
+      await expect(editor).toHaveValue('dr'+letter+'aft');
+    }
+    await open();
+    await title.click();
+    await page.keyboard.type('N');
+    await expect(title).toHaveValue('N');
+    await title.clear();
+    await expect(editor).toHaveValue('dr'+letter+'aft');
+    await editor.focus();
+  }
+  await page.keyboard.press('Enter');
+  expect(await page.evaluate(()=>window.commands)).toEqual([
+    {type:'setCells',edits:[{rowId:'first',columnId:'a',value:'drXaft'}]},
+  ]);
+});
+
 test('blank header and gutter keep the draft, last column and row still accept commands',async ({page})=>{
   const errors:string[]=[];
   page.on('pageerror',err=>errors.push(err.message));
@@ -527,6 +589,32 @@ test('a sorted sheet without filters announces its sort on mount',async ({page})
 
 test.describe('compact table on a touch screen',()=>{
   test.use({hasTouch:true,viewport:{width:390,height:540}});
+  test('a hold without commands after a filter returns typing to the draft',async({page})=>{
+    await openGrid(page);
+    await page.evaluate(()=>{
+      window.sheet.editCell({rowId:'first',columnId:'a'},'draft');
+      document.querySelector('textarea')!.setSelectionRange(2,2);
+      window.sheet.engine.openFilterPanel(1);
+    });
+    await expect(page.locator('.wit-filter-panel')).toBeFocused();
+    const grid=page.getByRole('grid');
+    await grid.evaluate(el=>{
+      const rect=el.getBoundingClientRect();
+      const point={clientX:rect.left+22,clientY:rect.top+16};
+      el.dispatchEvent(new PointerEvent('pointerdown',{...point,pointerType:'touch',bubbles:true}));
+      const contact=new Touch({target:el,identifier:1,...point});
+      for (const phase of ['touchstart','touchend']) {
+        const event=new TouchEvent(phase,{bubbles:true,cancelable:true,
+          touches:phase==='touchstart'?[contact]:[],changedTouches:[contact]});
+        Object.defineProperty(event,'timeStamp',{value:phase==='touchstart'?100:800});
+        el.dispatchEvent(event);
+      }
+    });
+    await expect(page.locator('[data-menu-depth],.wit-filter-panel')).toHaveCount(0);
+    await page.keyboard.type('X');
+    await expect(page.locator('textarea')).toHaveValue('drXaft');
+  });
+
   test('choose the filter value explicitly and return to editing with a tap',async({page})=>{
     const grid=await setup(page,90);
     await page.evaluate(()=>{

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep typing at the current selection after an empty context request or dismissal in unused grid space.
 - Preserve keyboard focus when scrolling or dismissing an outdated panel. Prevent calendar and other registered editors from writing to a replaced or locked record.
 - Keep menus and filters reachable in short grids and return keyboard input to the active draft.
 - Keep nested menus open during pointer navigation, respect disabled groups and resume draft input after structural updates.

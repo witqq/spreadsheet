@@ -45,6 +45,7 @@ export interface ContextMenuItem {
 }
 
 export interface ContextMenuManagerConfig {
+  onPointerDismiss?: (event: MouseEvent) => void;
   container: HTMLElement;
   engine: SpreadsheetEngine;
   eventBus: EventBus;
@@ -106,6 +107,7 @@ function menuIcon(doc: Document, icon: string, standardIcon?: string): Element {
 }
 
 export class ContextMenuManager {
+  private readonly onPointerDismiss?: (event: MouseEvent) => void;
   private readonly container: HTMLElement;
   private readonly engine: SpreadsheetEngine;
   private readonly eventBus: EventBus;
@@ -118,6 +120,7 @@ export class ContextMenuManager {
   private submenuCloseTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(config: ContextMenuManagerConfig) {
+    this.onPointerDismiss = config.onPointerDismiss;
     this.container = config.container;
     this.engine = config.engine;
     this.eventBus = config.eventBus;
@@ -262,10 +265,9 @@ export class ContextMenuManager {
       region: event.region,
       engine: this.engine,
     };
-    this.currentContext = ctx;
-
     const visibleItems = Array.from(this.items.values()).filter(item => this.visible(item, ctx));
     if (visibleItems.length === 0) return;
+    this.currentContext = ctx;
 
     const rootElement = this.buildMenuPanel(visibleItems, ctx, 0);
     const origin = this.container.getBoundingClientRect();
@@ -698,6 +700,8 @@ export class ContextMenuManager {
     for (const level of this.menuStack) {
       if (e.composedPath().includes(level.element)) return;
     }
+    const focused = this.hasFocus;
     this.close();
+    if (focused) this.onPointerDismiss?.(e);
   };
 }
