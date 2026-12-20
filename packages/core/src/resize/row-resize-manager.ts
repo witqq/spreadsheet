@@ -13,6 +13,7 @@ import type { LayoutEngine } from '../renderer/layout-engine';
 import type { ScrollManager } from '../renderer/scroll-manager';
 import type { CommandManager } from '../commands/command-manager';
 import type { EventBus } from '../events/event-bus';
+import { isTextInput } from '../events/is-text-input';
 import { ResizeRowCommand } from '../commands/resize-row-command';
 
 export interface RowResizeManagerConfig {
@@ -136,7 +137,7 @@ export class RowResizeManager {
   }
 
   private handleMouseDown = (e: MouseEvent): void => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || isTextInput(e.target)) return;
     const rowIndex = this.getResizeRowAt(e.offsetX, e.offsetY);
     if (rowIndex < 0) return;
 
@@ -160,7 +161,7 @@ export class RowResizeManager {
   };
 
   private handleMouseHover = (e: MouseEvent): void => {
-    if (this.dragging || !this.scrollContainer) return;
+    if (this.dragging || !this.scrollContainer || isTextInput(e.target)) return;
 
     // Only manage cursor when mouse is in row-number column below header
     const rowNumberWidth = this.layoutEngine.rowNumberWidth;

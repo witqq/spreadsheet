@@ -13,6 +13,7 @@ import type { GridGeometry } from '../renderer/grid-geometry';
 import type { ScrollManager } from '../renderer/scroll-manager';
 import type { CommandManager } from '../commands/command-manager';
 import type { EventBus } from '../events/event-bus';
+import { isTextInput } from '../events/is-text-input';
 import type { ColumnDef } from '../types/interfaces';
 import { ResizeColumnCommand } from '../commands/resize-column-command';
 
@@ -158,7 +159,7 @@ export class ColumnResizeManager {
   }
 
   private handleMouseDown = (e: MouseEvent): void => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || isTextInput(e.target)) return;
     const colIndex = this.getResizeColumnAt(e.offsetX, e.offsetY);
     if (colIndex < 0) return;
 
@@ -182,7 +183,7 @@ export class ColumnResizeManager {
   };
 
   private handleMouseHover = (e: MouseEvent): void => {
-    if (this.dragging || !this.scrollContainer) return;
+    if (this.dragging || !this.scrollContainer || isTextInput(e.target)) return;
     const colIndex = this.getResizeColumnAt(e.offsetX, e.offsetY);
     if (colIndex >= 0) {
       this.scrollContainer.style.cursor = 'col-resize';

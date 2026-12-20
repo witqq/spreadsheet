@@ -14,6 +14,7 @@ import { cellInput, type CellStore } from '../model/cell-store';
 import type { SelectionManager } from '../selection/selection-manager';
 import type { CommandManager } from '../commands/command-manager';
 import type { EventBus } from '../events/event-bus';
+import { isTextInput } from '../events/is-text-input';
 import type { DataView } from '../dataview/data-view';
 import type { CellValue } from '../types/interfaces';
 import { BatchCellEditCommand } from '../commands/batch-cell-edit-command';
@@ -158,7 +159,7 @@ export class ClipboardManager {
   }
 
   private handleCopy = (e: ClipboardEvent): void => {
-    if (this.isEditing()) return;
+    if (this.isEditing() || isTextInput(e.target)) return;
     e.preventDefault();
 
     const data = this.getSelectedData();
@@ -173,7 +174,7 @@ export class ClipboardManager {
   };
 
   private handleCut = (e: ClipboardEvent): void => {
-    if (this.isEditing()) return;
+    if (this.isEditing() || isTextInput(e.target)) return;
     e.preventDefault();
 
     const cut = this.captureCut();
@@ -220,7 +221,7 @@ export class ClipboardManager {
   }
 
   private handlePaste = (e: ClipboardEvent): void => {
-    if (this.isEditing()) return;
+    if (this.isEditing() || isTextInput(e.target)) return;
     e.preventDefault();
 
     // Try HTML first (Excel/Google Sheets format), fall back to TSV

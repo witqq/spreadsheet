@@ -8,6 +8,7 @@ import type { LayoutEngine } from '../renderer/layout-engine';
 import type { ScrollManager } from '../renderer/scroll-manager';
 import type { CommandManager } from '../commands/command-manager';
 import type { EventBus } from '../events/event-bus';
+import { isTextInput } from '../events/is-text-input';
 import type { DirtyTracker } from '../renderer/dirty-tracker';
 import type { RenderScheduler } from '../renderer/render-scheduler';
 import type { DataView } from '../dataview/data-view';
@@ -155,7 +156,7 @@ export class AutofillManager {
   }
 
   private handleMouseDown = (e: MouseEvent): void => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || isTextInput(e.target)) return;
     if (!this.isOnHandle(e.offsetX, e.offsetY)) return;
 
     e.stopImmediatePropagation();
@@ -175,7 +176,7 @@ export class AutofillManager {
   };
 
   private handleMouseHover = (e: MouseEvent): void => {
-    if (this.drag || !this.scrollContainer) return;
+    if (this.drag || !this.scrollContainer || isTextInput(e.target)) return;
     const onHandle = this.isOnHandle(e.offsetX, e.offsetY);
     if (onHandle) {
       this.scrollContainer.style.cursor = 'crosshair';

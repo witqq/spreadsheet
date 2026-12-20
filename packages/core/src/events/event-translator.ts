@@ -23,6 +23,7 @@ import type { RowGroupManager } from '../grouping/row-group-manager';
 import type { CellTypeRegistry } from '../types/cell-type-registry';
 import type { HitZonePadding } from '../types/cell-type-registry';
 import { headerIndicators } from '../renderer/header-indicators';
+import { isTextInput } from './is-text-input';
 
 /** Resolve per-side padding from a HitZonePadding value. */
 function resolvePadding(p: HitZonePadding | undefined): {
@@ -94,7 +95,20 @@ export class EventTranslator {
   private frozenColumns = 0;
 
   // Touch gesture state
-  private touch?: { id: number; x: number; y: number; time: number; hit: HitTestResult; physicalRow: number; invalid?: boolean };
+  private touch?: {
+    id: number;
+    x: number;
+    y: number;
+    left: number;
+    top: number;
+    scrollRoot: Node;
+    scrollLeft: number;
+    scrollTop: number;
+    time: number;
+    hit: HitTestResult;
+    physicalRow: number;
+    invalid?: boolean;
+  };
   private lastTap?: { x: number; y: number; time: number; row: number; col: number; physicalRow: number; hitZone?: string };
 
   private static readonly TAP_THRESHOLD = 10;
@@ -396,6 +410,7 @@ export class EventTranslator {
   }
 
   private handleMouseDown = (e: MouseEvent): void => {
+    if (isTextInput(e.target)) return;
     // Secondary clicks belong to contextmenu. Activating a cell here can
     // follow a link before the user has chosen any command.
     const gridEvent = this.translateMouseEvent(e);
@@ -406,9 +421,7 @@ export class EventTranslator {
     if (e.button !== 0) {
       // The context menu chooses its own focus. A region with no commands
       // must not move the caret to the scroll container on mousedown.
-      if (e.button === 2 && !(e.target instanceof Element && e.target.closest('input, textarea, [contenteditable=true]'))) {
-        e.preventDefault();
-      }
+      if (e.button === 2) e.preventDefault();
       return;
     }
     this.eventBus.emit('gridMouseDown', gridEvent);
@@ -424,6 +437,7 @@ export class EventTranslator {
   };
 
   private handleMouseMove = (e: MouseEvent): void => {
+    if (isTextInput(e.target)) return;
     if (e.buttons === 0) {
       // No button pressed — emit hover event for tooltips/cursor
       const gridEvent = this.translateMouseEvent(e);
@@ -445,7 +459,7 @@ export class EventTranslator {
   };
 
   private handleDblClick = (e: MouseEvent): void => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || isTextInput(e.target)) return;
     const gridEvent = this.translateMouseEvent(e);
     if (gridEvent.region === 'cell' && gridEvent.row >= 0 && gridEvent.col >= 0) {
       this.emitCellDoubleClick(gridEvent);
@@ -453,6 +467,7 @@ export class EventTranslator {
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
+    if (isTextInput(e.target)) return;
     this.eventBus.emit('gridKeyDown', {
       originalEvent: e,
       key: e.key,
@@ -462,7 +477,7 @@ export class EventTranslator {
   };
 
   private handleContextMenu = (e: MouseEvent): void => {
-    if (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable=true]')) return;
+    if (isTextInput(e.target)) return;
     e.preventDefault();
     const contact = this.touch;
     const target = contact && this.contactTarget(e);
@@ -476,6 +491,7 @@ export class EventTranslator {
   // --- Touch event handlers ---
 
   private cancelTouch = (): void => {
+    this.touch?.scrollRoot.removeEventListener('scroll', this.checkScroll, true);
     this.touch = undefined;
     this.lastTap = undefined;
   };
@@ -488,16 +504,51 @@ export class EventTranslator {
   }
 
   private handleTouchStart = (e: TouchEvent): void => {
-    if (e.touches.length !== 1 ||
-        (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable=true]'))) {
+    if (e.touches.length !== 1 || isTextInput(e.target)) {
       this.cancelTouch();
       return;
     }
     const { identifier: id, clientX: x, clientY: y } = e.touches[0];
     const rect = this.scrollContainer.getBoundingClientRect();
     const hit = this.hitTest(x - rect.left, y - rect.top);
-    this.touch = { id, x, y, time: e.timeStamp, hit, physicalRow: this.dataView.getPhysicalRow(hit.row) };
+    const { scrollLeft, scrollTop } = this.scrollContainer;
+    const scrollRoot = this.scrollContainer.getRootNode();
+    // Observe the grid and its scrolling ancestors only during this contact.
+    if (this.touch) this.cancelTouch();
+    scrollRoot.addEventListener('scroll', this.checkScroll, true);
+    this.touch = {
+      id,
+      scrollRoot,
+      left: rect.left,
+      top: rect.top,
+      x,
+      y,
+      scrollLeft,
+      scrollTop,
+      time: e.timeStamp,
+      hit,
+      physicalRow: this.dataView.getPhysicalRow(hit.row),
+    };
   };
+
+  // A document or grid scroll can leave the same cell under the finger.
+  // Remember a scroll even if it reverses before the contact ends.
+  private checkScroll = (): void => {
+    this.checkPosition(this.scrollContainer.getBoundingClientRect());
+  };
+
+  private checkPosition(rect: DOMRect): void {
+    const contact = this.touch;
+    if (
+      contact &&
+      (rect.left !== contact.left ||
+        rect.top !== contact.top ||
+        this.scrollContainer.scrollLeft !== contact.scrollLeft ||
+        this.scrollContainer.scrollTop !== contact.scrollTop)
+    ) {
+      contact.invalid = true;
+    }
+  }
 
   private contactTarget(point: Touch | MouseEvent) {
     const start = this.touch;
@@ -505,6 +556,9 @@ export class EventTranslator {
         Math.abs(point.clientX - start.x) > EventTranslator.TAP_THRESHOLD ||
         Math.abs(point.clientY - start.y) > EventTranslator.TAP_THRESHOLD) return;
     const rect = this.scrollContainer.getBoundingClientRect();
+    // The platform can send contextmenu or touchend before a queued scroll.
+    this.checkPosition(rect);
+    if (start.invalid) return;
     const offsetX = point.clientX - rect.left;
     const offsetY = point.clientY - rect.top;
     const hit = this.hitTest(offsetX, offsetY);
