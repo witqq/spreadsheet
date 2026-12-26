@@ -72,6 +72,14 @@ export function openReleaseWorkspace(root) {
   const directory = fs.mkdtempSync(path.join(root, `.spreadsheet-check-${process.pid}-`));
   const scratch = path.join(directory, 'work');
   const marker = path.join(directory, 'owner');
+  let closed = false;
+  function cleanup() {
+    if (closed) return;
+    closed = true;
+    // Keep the ownership marker until all potentially large data is gone.
+    fs.rmSync(scratch, { recursive: true, force: true });
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
   try {
     fs.writeFileSync(marker, owner(directory));
     fs.mkdirSync(scratch);
@@ -119,21 +127,25 @@ export function openReleaseWorkspace(root) {
           releaseManifest: { path: manifestPath, ...evidence.releaseManifest },
         };
         const json = `${JSON.stringify(record, null, 2)}\n`;
-        const latest = path.join(scratch, evidenceName);
         fs.writeFileSync(path.join(assets, evidenceName), json);
-        fs.writeFileSync(latest, json);
         retainAssets(assets, destination);
-        fs.renameSync(latest, path.join(root, evidenceName));
+        cleanup();
+
+        // Commit last. Rolling back a failed run could overwrite a concurrent success.
+        const latest = `${directory}.json`;
+        fs.copyFileSync(path.join(destination, evidenceName), latest, fs.constants.COPYFILE_EXCL);
+        try {
+          fs.renameSync(latest, path.join(root, evidenceName));
+        } catch (error) {
+          fs.unlinkSync(latest);
+          throw error;
+        }
         return manifestPath;
       },
-      [Symbol.dispose]() {
-        // Keep the ownership marker until all potentially large data is gone.
-        fs.rmSync(scratch, { recursive: true, force: true });
-        fs.rmSync(directory, { recursive: true, force: true });
-      },
+      [Symbol.dispose]: cleanup,
     };
   } catch (error) {
-    fs.rmSync(directory, { recursive: true, force: true });
+    cleanup();
     throw error;
   }
 }

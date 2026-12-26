@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { openReleaseWorkspace } from './release-workspace.mjs';
 
 const evidence = 'candidate-evidence.json';
@@ -45,6 +45,25 @@ it('reuses only identical candidates and preserves prior evidence after a failur
   expect(fs.readdirSync(root.path).sort()).toEqual(
     [evidence, path.basename(first), path.basename(second)].sort(),
   );
+});
+
+it('publishes only after cleanup and leaves concurrent success intact on cleanup failure', () => {
+  using root = fixture();
+  const latest = path.join(root.path, evidence);
+  const manifest = { filename: 'manifest.json' };
+  fs.writeFileSync(latest, 'previous');
+  using failing = openReleaseWorkspace(root.path);
+  using concurrent = openReleaseWorkspace(root.path);
+  const remove = fs.rmSync;
+  using spy = vi.spyOn(fs, 'rmSync').mockImplementation((target, options) => {
+    if (target !== failing.scratch) return remove(target, options);
+    expect(fs.readFileSync(latest, 'utf8')).toBe('previous');
+    concurrent.accept({ version: 'concurrent', releaseManifest: manifest });
+    throw new Error('cleanup failed');
+  });
+  expect(() => failing.accept({ version: 'failing', releaseManifest: manifest })).toThrow('cleanup failed');
+  expect(JSON.parse(fs.readFileSync(latest, 'utf8')).version).toBe('concurrent');
+  expect(spy).toHaveBeenCalledWith(failing.scratch, expect.anything());
 });
 
 it('recovers an interrupted run while preserving concurrent and unrelated directories', async () => {
