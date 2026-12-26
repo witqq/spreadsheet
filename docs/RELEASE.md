@@ -24,7 +24,11 @@ git status --short
 
 The gate regenerates npm documentation, builds every buildable public and private workspace, typechecks every typed workspace, runs all unit tests and lint, requires a zero-vulnerability `npm audit`, validates both workflows, and creates six exact tarballs. It verifies inventories, public metadata, exports, private paths and credential-shaped content, writes one `spreadsheet-release-VERSION.json`, then installs all six tarballs and framework peers together in an isolated consumer and checks ESM, CommonJS and TypeScript resolution.
 
-The accepted record is `test-results/release/candidate-evidence.json`. Require `sourceDirty` to be `false` and retain its seven asset paths, six package digests and release-manifest digest. The tag must resolve to the commit in `sourceRevision`. If merging creates a different commit, repeat the clean verification on that commit and use its manifest and evidence. Check that the release tree still matches the reviewed tree.
+The six original tarballs, the release manifest and a local `candidate-evidence.json` stay together in `test-results/release/candidate-*`. Use the manifest path printed by your run to locate the directory. Checks with identical release metadata reuse the same directory after comparing all eight files byte for byte. Any discrepancy fails the check and preserves the saved files. The shared `test-results/release/candidate-evidence.json` is replaced atomically and can point to another successful run if checks overlap. A failed package check leaves the previous record in place.
+
+Each check removes its temporary extractions and consumer installation on success or failure. After a forced interruption, the next check reclaims marked workspaces on the same host once it can confirm that the check and its child process have exited. If the interruption prevented recording the child process ID, a `child-pending` marker protects the workspace from automatic removal. npm reuses its normal shared cache.
+
+Require `sourceDirty` to be `false` and retain the seven assets and their digests from your run. The tag must resolve to the commit in `sourceRevision`. If merging creates a different commit, repeat the clean verification on that commit and use its manifest and evidence. Check that the release tree still matches the reviewed tree.
 
 ## Create one GitHub Release
 
