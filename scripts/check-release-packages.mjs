@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import console from 'node:console';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { openReleaseWorkspace } from './release-workspace.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const packageSpecs = [
@@ -15,9 +18,6 @@ const packageSpecs = [
   ['@witqq/spreadsheet-widget', 'packages/widget'],
 ];
 const sourceRevision = git(['rev-parse', 'HEAD']);
-const evidenceRoot = path.join(root, 'test-results', 'release');
-fs.mkdirSync(evidenceRoot, { recursive: true });
-const candidateRoot = fs.mkdtempSync(path.join(evidenceRoot, 'candidate-'));
 const manifests = packageSpecs.map(([expectedName, workspace]) => {
   const manifest = readJson(path.join(root, workspace, 'package.json'));
   assert.equal(manifest.name, expectedName, `${workspace} package name`);
@@ -28,6 +28,8 @@ assert.equal(versions.size, 1, 'all public packages must use one version');
 const [version] = versions;
 assert.match(version, /^\d+\.\d+\.\d+$/u);
 
+using check = openReleaseWorkspace(path.join(root, 'test-results', 'release'));
+const candidateRoot = check.assets;
 const candidates = [];
 for (const { expectedName, workspace, manifest } of manifests) {
   assert.equal(manifest.engines?.node, '>=24.20.0', `${expectedName} Node contract`);
@@ -39,7 +41,7 @@ for (const { expectedName, workspace, manifest } of manifests) {
     assert.equal(manifest.dependencies?.['@witqq/spreadsheet'], `^${version}`, `${expectedName} core dependency`);
   }
 
-  const output = JSON.parse(runNpm([
+  const output = JSON.parse(await runNpm([
     'pack', `./${workspace}`, '--json', '--ignore-scripts', '--pack-destination', candidateRoot,
   ], { cwd: root, encoding: 'utf8' }));
   const records = Array.isArray(output) ? output : Object.values(output);
@@ -65,9 +67,9 @@ for (const { expectedName, workspace, manifest } of manifests) {
     );
   }
 
-  const extracted = path.join(candidateRoot, `extracted-${workspace.split('/').at(-1)}`);
+  const extracted = path.join(check.scratch, `extracted-${workspace.split('/').at(-1)}`);
   fs.mkdirSync(extracted);
-  execFileSync('tar', ['-xf', tarballPath, '-C', extracted]);
+  await check.run('tar', ['-xf', tarballPath, '-C', extracted]);
   for (const entry of tarFiles) {
     const file = path.join(extracted, ...entry.split('/'));
     const stat = fs.lstatSync(file);
@@ -110,11 +112,11 @@ const releaseManifest = {
   },
 };
 const manifestFilename = `spreadsheet-release-${version}.json`;
-const manifestPath = path.join(candidateRoot, manifestFilename);
-fs.writeFileSync(manifestPath, `${JSON.stringify(releaseManifest, null, 2)}\n`);
-const manifestSha256 = hash(fs.readFileSync(manifestPath));
+const stagedManifest = path.join(candidateRoot, manifestFilename);
+fs.writeFileSync(stagedManifest, `${JSON.stringify(releaseManifest, null, 2)}\n`);
+const manifestSha256 = hash(fs.readFileSync(stagedManifest));
 
-const consumer = path.join(candidateRoot, 'consumer');
+const consumer = path.join(check.scratch, 'consumer');
 fs.mkdirSync(consumer);
 const peerNames = [
   'react', 'react-dom', 'vue', '@angular/core', '@angular/common', 'rxjs', 'zone.js',
@@ -124,19 +126,19 @@ for (const peer of peerNames) dependencies[peer] = installedVersion(peer);
 fs.writeFileSync(path.join(consumer, 'package.json'), `${JSON.stringify({
   name: 'spreadsheet-release-consumer', private: true, type: 'module', dependencies,
 }, null, 2)}\n`);
-runNpm(['install', '--package-lock=false', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], {
+await runNpm(['install', '--package-lock=false', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], {
   cwd: consumer, stdio: 'pipe', timeout: 240_000,
 });
 const specifiers = packageSpecs.map(([name]) => name);
 const hostedEntry = '@witqq/spreadsheet-react/hosted';
-execFileSync(process.execPath, ['--input-type=module', '-e',
+await check.run(process.execPath, ['--input-type=module', '-e',
   `import assert from 'node:assert/strict'; import {createRequire} from 'node:module';
   const require=createRequire(import.meta.url);
   assert.ok((await import('${hostedEntry}')).HostedSpreadsheet);
   assert.ok(require('${hostedEntry}').HostedSpreadsheet);`], { cwd: consumer, stdio: 'pipe' });
 fs.writeFileSync(path.join(consumer, 'esm.mjs'),
   `const loaded = await Promise.all(${JSON.stringify(specifiers)}.map(name => import(name)));\nconsole.log(JSON.stringify({esm: loaded.length}));\n`);
-const esm = execFileSync(process.execPath, ['esm.mjs'], { cwd: consumer, encoding: 'utf8' }).trim();
+const esm = (await check.run(process.execPath, ['esm.mjs'], { cwd: consumer })).trim();
 assert.equal(esm, JSON.stringify({ esm: 6 }), 'all ESM packages import together');
 
 const commonjsSpecifiers = manifests
@@ -144,7 +146,7 @@ const commonjsSpecifiers = manifests
   .map(item => item.expectedName);
 fs.writeFileSync(path.join(consumer, 'cjs.cjs'),
   `const loaded = ${JSON.stringify(commonjsSpecifiers)}.map(name => require(name));\nconsole.log(JSON.stringify({commonjs: loaded.length}));\n`);
-const commonjs = execFileSync(process.execPath, ['cjs.cjs'], { cwd: consumer, encoding: 'utf8' }).trim();
+const commonjs = (await check.run(process.execPath, ['cjs.cjs'], { cwd: consumer })).trim();
 assert.equal(commonjs, JSON.stringify({ commonjs: commonjsSpecifiers.length }), 'all advertised CommonJS packages load together');
 
 const formulaContract = `import { evaluateFormula, formulaReferences } from '@witqq/spreadsheet-plugins';
@@ -163,7 +165,7 @@ fs.writeFileSync(path.join(consumer, 'tsconfig.json'), `${JSON.stringify({ compi
   strict: true, noEmit: true, module: 'NodeNext', moduleResolution: 'NodeNext',
   target: 'ES2022', jsx: 'react-jsx', skipLibCheck: true,
 }, include: ['contract.ts'] }, null, 2)}\n`);
-execFileSync(process.execPath, [path.join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '--project', 'tsconfig.json'], {
+await check.run(process.execPath, [path.join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '--project', 'tsconfig.json'], {
   cwd: consumer, stdio: 'pipe', timeout: 60_000,
 });
 
@@ -172,13 +174,11 @@ const evidence = {
   version,
   sourceRevision,
   sourceDirty,
-  releaseManifest: { path: manifestPath, filename: manifestFilename, sha256: manifestSha256 },
+  releaseManifest: { filename: manifestFilename, sha256: manifestSha256 },
   packages: candidates,
   consumer: { esm: 6, commonjs: commonjsSpecifiers.length, types: 6, peers: Object.fromEntries(peerNames.map(name => [name, dependencies[name]])) },
 };
-const evidenceJson = `${JSON.stringify(evidence, null, 2)}\n`;
-fs.writeFileSync(path.join(candidateRoot, 'candidate-evidence.json'), evidenceJson);
-fs.writeFileSync(path.join(evidenceRoot, 'candidate-evidence.json'), evidenceJson);
+const manifestPath = check.accept(evidence);
 console.log(JSON.stringify({ version, manifest: manifestPath, manifestSha256, packages: candidates, consumer: evidence.consumer }));
 
 function assertExports(extracted, manifest) {
@@ -228,5 +228,5 @@ function git(args) {
 function runNpm(args, options) {
   const npmCli = process.env.npm_execpath;
   assert.ok(npmCli, 'run package checks through npm');
-  return execFileSync(process.execPath, [npmCli, ...args], { ...options, maxBuffer: 20 * 1024 * 1024 });
+  return check.run(process.execPath, [npmCli, ...args], { ...options, maxBuffer: 20 * 1024 * 1024 });
 }
