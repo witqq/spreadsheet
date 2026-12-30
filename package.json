@@ -62,7 +62,7 @@
     "typedoc": { "minimatch": "6.2.3" },
     "js-beautify@2.0.3": {
       "glob": "14.0.7",
-      "editorconfig": { "minimatch": "11.0.10" }
+      "editorconfig": { "minimatch": "11.0.27" }
     }
   },
   "allowScripts": {
